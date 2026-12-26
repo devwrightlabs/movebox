@@ -1,0 +1,22 @@
+name = "movebox"
+main = "cloudflare/worker.ts"
+compatibility_date = "2025-02-14"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+run_worker_first = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "movebox-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+[[r2_buckets]]
+binding = "PHOTOS_BUCKET"
+bucket_name = "movebox-photos"
+
+[vars]
+PUBLIC_ORIGIN = "https://movebox.pages.dev"
+PEGPAY_API_URL = "https://pi-gateway-app.pages.dev"
+PI_PLATFORM_ME_URL = "https://api.minepi.com/v2/me"

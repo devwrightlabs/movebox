@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /mover/
+Disallow: /household/
+Disallow: /peek/
+
+Sitemap: https://movebox.pages.dev/sitemap.xml

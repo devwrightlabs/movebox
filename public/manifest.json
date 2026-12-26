@@ -1,0 +1,21 @@
+{
+  "name": "MoveBox — Moving-Day Command Center",
+  "short_name": "MoveBox",
+  "description": "3-second open-box capture, offline item search, printable QR labels, mover check-offs, and SHA-256 damage claim proof.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F8F6F1",
+  "theme_color": "#0F4C5C",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    },
+    {
+      "src": "/favicon.ico",
+      "sizes": "32x32",
+      "type": "image/x-icon"
+    }
+  ]
+}

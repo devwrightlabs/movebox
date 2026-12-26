@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-server/
+dist-worker/
+data/
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.local
+.wrangler/
