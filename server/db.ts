@@ -617,6 +617,64 @@ export class LocalDatabase {
     };
   }
 
+  getPassOrderByPaymentId(paymentId: string): {
+    id: string;
+    userId: string;
+    tier: PassTierId;
+    piAmount: number;
+    status: string;
+    txid: string | null;
+  } | null {
+    const row = this.db.prepare('SELECT * FROM pass_orders WHERE payment_id = ?').get(paymentId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      id: String(row.id),
+      userId: String(row.user_id),
+      tier: String(row.tier) as PassTierId,
+      piAmount: Number(row.pi_amount),
+      status: String(row.status),
+      txid: row.txid ? String(row.txid) : null,
+    };
+  }
+
+  isTxidUsed(txid: string): boolean {
+    const row = this.db.prepare('SELECT id FROM pass_orders WHERE txid = ?').get(txid) as { id: string } | undefined;
+    return Boolean(row);
+  }
+
+  insertApprovedPassOrder(args: {
+    userId: string;
+    tier: PassTierId;
+    usdAmount: number;
+    piAmount: number;
+    piUsdRate: number;
+    paymentId: string;
+  }): boolean {
+    const now = new Date().toISOString();
+    const id = 'ord_' + crypto.randomUUID().replace(/-/g, '').slice(0, 14);
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO pass_orders (id, user_id, tier, usd_amount, pi_amount, pi_usd_rate, payment_id, txid, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'approved', ?, ?)`,
+        )
+        .run(id, args.userId, args.tier, args.usdAmount, args.piAmount, args.piUsdRate, args.paymentId, now, now);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  completePassOrder(paymentId: string, txid: string, userId: string, tier: PassTierId): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare("UPDATE pass_orders SET status = 'completed', txid = ?, updated_at = ? WHERE payment_id = ? AND user_id = ?")
+      .run(txid, now, paymentId, userId);
+    this.db
+      .prepare('UPDATE users SET pass_tier = ?, pass_unlocked_at = ?, updated_at = ? WHERE id = ?')
+      .run(tier, now, now, userId);
+  }
+
   recordPassOrder(args: {
     userId: string;
     tier: PassTierId;

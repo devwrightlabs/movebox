@@ -248,3 +248,47 @@ export function buildChecklistIcs(args: {
   lines.push('END:VCALENDAR', '');
   return lines.join('\r\n');
 }
+
+export function parsePegPayPiUsdRate(payload: unknown): number | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const json = payload as Record<string, unknown>;
+  const nested = json.data && typeof json.data === 'object' ? (json.data as Record<string, unknown>) : null;
+  const candidates = [
+    json.piUsdRate,
+    json.priceUsd,
+    json.piUsd,
+    json.price,
+    json.rate,
+    nested?.piUsdRate,
+    nested?.priceUsd,
+    nested?.piUsd,
+    nested?.price,
+    nested?.rate,
+  ];
+  for (const candidate of candidates) {
+    if (candidate === null || candidate === undefined || candidate === '') continue;
+    const raw = Number(candidate);
+    if (Number.isFinite(raw) && raw > 0.0001 && raw < 10000) return raw;
+  }
+  return null;
+}
+
+export interface PiPaymentRecord {
+  user_uid?: unknown;
+  amount?: unknown;
+  transaction?: { txid?: unknown } | null;
+}
+
+export function readPiPaymentUserUid(payment: PiPaymentRecord | null): string {
+  return payment && typeof payment.user_uid === 'string' ? payment.user_uid.trim() : '';
+}
+
+export function readPiPaymentTxid(payment: PiPaymentRecord | null): string {
+  const txid = payment?.transaction && typeof payment.transaction === 'object' ? payment.transaction.txid : undefined;
+  return typeof txid === 'string' ? txid.trim() : '';
+}
+
+export function piPaymentAmountMatches(payment: PiPaymentRecord | null, expectedPiAmount: number): boolean {
+  const amount = Number(payment?.amount);
+  return Number.isFinite(amount) && Math.abs(amount - expectedPiAmount) <= 0.02;
+}

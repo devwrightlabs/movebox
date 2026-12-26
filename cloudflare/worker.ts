@@ -8,6 +8,11 @@ import {
   buildChecklistIcs,
   buildPegPayQuotes,
   buildRobotsTxt,
+  parsePegPayPiUsdRate,
+  piPaymentAmountMatches,
+  readPiPaymentTxid,
+  readPiPaymentUserUid,
+  type PiPaymentRecord,
   buildSitemapXml,
   isValidStaticAppRoute,
   matchGuestShareRoute,
@@ -49,6 +54,7 @@ export interface Env {
   PUBLIC_ORIGIN?: string;
   PEGPAY_API_URL?: string;
   PI_PLATFORM_ME_URL?: string;
+  PI_API_URL?: string;
   PI_PAYMENTS_API_URL?: string;
   PI_API_KEY?: string;
   VALADATIONKEYTXT?: string;
@@ -182,6 +188,20 @@ function extractSessionToken(req: Request): string | null {
   return parseCookie(req.headers.get('Cookie'), SESSION_COOKIE_NAME);
 }
 
+
+let isolateSessionSecret: string | null = null;
+
+function resolveSessionSecret(env: Env): string {
+  const configured = (env.SESSION_SECRET || '').trim();
+  if (configured) return configured;
+  if (!isolateSessionSecret) {
+    const bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    isolateSessionSecret = bytesToHex(bytes);
+  }
+  return isolateSessionSecret;
+}
+
 function randomId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
 }
@@ -267,25 +287,47 @@ async function getUserById(db: D1Database, userId: string): Promise<UserProfile 
   };
 }
 
-async function fetchLivePegPayRate(env: Env): Promise<{ rate: number; source: 'pegpay_live' | 'fallback' }> {
+async function readPegPayRateFromResponse(res: Response): Promise<number | null> {
+  if (!res.ok) return null;
   try {
-    const useBinding = Boolean(env.PEGPAY && typeof env.PEGPAY.fetch === 'function');
-    const baseUrl = useBinding
-      ? 'https://pegpay.internal'
-      : (env.PEGPAY_API_URL || DEFAULT_PEGPAY_API_URL).replace(/\/+$/, '');
-    const url = `${baseUrl}/v1/dashboard/price`;
-    const res = useBinding ? await env.PEGPAY!.fetch(url, { headers: { Accept: 'application/json' } }) : await fetch(url, { headers: { Accept: 'application/json' } });
-    if (res.ok) {
-      const json = (await res.json()) as { piUsd?: unknown; price?: unknown; rate?: unknown; data?: { piUsd?: unknown } };
-      const raw = Number(json.piUsd ?? json.price ?? json.rate ?? json.data?.piUsd);
-      if (Number.isFinite(raw) && raw > 0.0001 && raw < 10000) {
-        return { rate: raw, source: 'pegpay_live' };
-      }
+    return parsePegPayPiUsdRate(await res.json());
+  } catch {
+    return null;
+  }
+}
+
+async function fetchLivePegPayRate(env: Env): Promise<{ rate: number; source: 'pegpay_live' | 'fallback' }> {
+  if (env.PEGPAY && typeof env.PEGPAY.fetch === 'function') {
+    try {
+      const bound = await env.PEGPAY.fetch('https://pi-gateway.internal/v1/dashboard/price', { headers: { Accept: 'application/json' } });
+      const raw = await readPegPayRateFromResponse(bound);
+      if (raw !== null) return { rate: raw, source: 'pegpay_live' };
+    } catch {
+      // Fall through to public PegPay URL
     }
+  }
+  try {
+    const baseUrl = (env.PEGPAY_API_URL || DEFAULT_PEGPAY_API_URL).replace(/\/+$/, '');
+    const res = await fetch(`${baseUrl}/v1/dashboard/price`, { headers: { Accept: 'application/json' } });
+    const raw = await readPegPayRateFromResponse(res);
+    if (raw !== null) return { rate: raw, source: 'pegpay_live' };
   } catch {
     // Graceful fallback
   }
   return { rate: DEFAULT_FALLBACK_PI_USD_RATE, source: 'fallback' };
+}
+
+function piApiBase(env: Env): string {
+  return (env.PI_API_URL || 'https://api.minepi.com').replace(/\/+$/, '');
+}
+
+async function fetchPiPaymentRecord(env: Env, paymentId: string, piApiKey: string): Promise<PiPaymentRecord | null> {
+  const res = await fetch(`${piApiBase(env)}/v2/payments/${encodeURIComponent(paymentId)}`, {
+    method: 'GET',
+    headers: { Authorization: `Key ${piApiKey}`, Accept: 'application/json' },
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as PiPaymentRecord;
 }
 
 async function readJsonBody(req: Request): Promise<Record<string, unknown>> {
@@ -302,7 +344,7 @@ export default {
     const pathname = url.pathname;
     const method = request.method.toUpperCase();
     const origin = (env.PUBLIC_ORIGIN || DEFAULT_PUBLIC_ORIGIN || url.origin).replace(/\/+$/, '');
-    const secret = env.SESSION_SECRET || 'movebox-worker-default-secret';
+    const secret = resolveSessionSecret(env);
 
     // Static SEO & verification files
     if (method === 'GET' && pathname === '/robots.txt') {
@@ -881,20 +923,34 @@ export default {
           if (!paymentId || !spec) return jsonResponse({ error: 'Valid paymentId and paid tier are required' }, 400);
           const piApiKey = (env.PI_API_KEY || '').trim();
           if (!piApiKey) return jsonResponse({ error: 'Live Pi payment verification is not configured (PI_API_KEY missing).' }, 503);
-          const base = (env.PI_PAYMENTS_API_URL || 'https://api.minepi.com/v2/payments').replace(/\/+$/, '');
-          const res = await fetch(`${base}/${encodeURIComponent(paymentId)}/approve`, {
+          const existing = await env.DB.prepare('SELECT id FROM pass_orders WHERE payment_id = ?').bind(paymentId).first();
+          if (existing) return jsonResponse({ error: 'PAYMENT_ALREADY_PROCESSED' }, 409);
+          const { rate } = await fetchLivePegPayRate(env);
+          const q = quoteUsdInPi(spec.usdAmount, rate);
+          const expectedPiAmount = q.piAmount;
+          const piPayment = await fetchPiPaymentRecord(env, paymentId, piApiKey);
+          if (!piPayment) return jsonResponse({ error: 'Pi payment lookup failed' }, 502);
+          if (readPiPaymentUserUid(piPayment) !== user.piUid) {
+            return jsonResponse({ error: 'Payment does not belong to this Pi account' }, 403);
+          }
+          if (!piPaymentAmountMatches(piPayment, expectedPiAmount)) {
+            return jsonResponse({ error: 'Payment amount does not match the server-quoted Pi amount' }, 400);
+          }
+          const approveRes = await fetch(`${piApiBase(env)}/v2/payments/${encodeURIComponent(paymentId)}/approve`, {
             method: 'POST',
             headers: { Authorization: `Key ${piApiKey}`, 'Content-Type': 'application/json' },
           });
-          if (!res.ok) return jsonResponse({ error: `Pi payment approval failed (${res.status})` }, 502);
-          const { rate } = await fetchLivePegPayRate(env);
-          const q = quoteUsdInPi(spec.usdAmount, rate);
+          if (!approveRes.ok) return jsonResponse({ error: `Pi payment approval failed (${approveRes.status})` }, 502);
           const now = new Date().toISOString();
-          await env.DB.prepare(
-            "INSERT OR REPLACE INTO pass_orders (id, user_id, tier, usd_amount, pi_amount, pi_usd_rate, payment_id, txid, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'approved', ?, ?)",
-          )
-            .bind(randomId('ord'), user.id, spec.id, spec.usdAmount, q.piAmount, rate, paymentId, now, now)
-            .run();
+          try {
+            await env.DB.prepare(
+              "INSERT INTO pass_orders (id, user_id, tier, usd_amount, pi_amount, pi_usd_rate, payment_id, txid, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'approved', ?, ?)",
+            )
+              .bind(randomId('ord'), user.id, spec.id, spec.usdAmount, expectedPiAmount, rate, paymentId, now, now)
+              .run();
+          } catch {
+            return jsonResponse({ error: 'PAYMENT_ALREADY_PROCESSED' }, 409);
+          }
           return jsonResponse({ ok: true, paymentId, tier: spec.id });
         }
 
@@ -902,22 +958,47 @@ export default {
           const body = await readJsonBody(request);
           const paymentId = typeof body.paymentId === 'string' ? body.paymentId.trim() : '';
           const txid = typeof body.txid === 'string' ? body.txid.trim() : '';
-          const tier = typeof body.tier === 'string' ? (body.tier as PassTierId) : 'move_pass';
-          const spec = PASS_TIERS.find((t) => t.id === tier && t.usdAmount > 0);
-          if (!paymentId || !txid || !spec) return jsonResponse({ error: 'Valid paymentId, txid, and paid tier are required' }, 400);
+          if (!paymentId || !txid) return jsonResponse({ error: 'Valid paymentId and txid are required' }, 400);
           const piApiKey = (env.PI_API_KEY || '').trim();
           if (!piApiKey) return jsonResponse({ error: 'Live Pi payment completion is not configured (PI_API_KEY missing).' }, 503);
-          const base = (env.PI_PAYMENTS_API_URL || 'https://api.minepi.com/v2/payments').replace(/\/+$/, '');
-          const res = await fetch(`${base}/${encodeURIComponent(paymentId)}/complete`, {
+          const order = await env.DB.prepare('SELECT * FROM pass_orders WHERE payment_id = ?').bind(paymentId).first<Record<string, unknown>>();
+          if (!order) return jsonResponse({ error: 'Payment order not found' }, 404);
+          if (String(order.user_id) !== user.id) return jsonResponse({ error: 'Payment belongs to a different account' }, 403);
+          if (String(order.status) === 'completed') return jsonResponse({ error: 'PAYMENT_ALREADY_PROCESSED' }, 409);
+          const usedTx = await env.DB.prepare('SELECT id FROM pass_orders WHERE txid = ?').bind(txid).first();
+          if (usedTx) return jsonResponse({ error: 'PAYMENT_ALREADY_PROCESSED' }, 409);
+          const piPayment = await fetchPiPaymentRecord(env, paymentId, piApiKey);
+          if (!piPayment) return jsonResponse({ error: 'Pi payment lookup failed' }, 502);
+          if (readPiPaymentUserUid(piPayment) !== user.piUid) {
+            return jsonResponse({ error: 'Payment does not belong to this Pi account' }, 403);
+          }
+          if (!piPaymentAmountMatches(piPayment, Number(order.pi_amount))) {
+            return jsonResponse({ error: 'Payment amount does not match the approved Pi amount' }, 400);
+          }
+          const recordedTxid = readPiPaymentTxid(piPayment);
+          if (recordedTxid && recordedTxid !== txid) {
+            return jsonResponse({ error: 'Transaction id does not match the Pi payment record' }, 400);
+          }
+          const completeRes = await fetch(`${piApiBase(env)}/v2/payments/${encodeURIComponent(paymentId)}/complete`, {
             method: 'POST',
             headers: { Authorization: `Key ${piApiKey}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({ txid }),
           });
-          if (!res.ok) return jsonResponse({ error: `Pi payment completion failed (${res.status})` }, 502);
+          if (!completeRes.ok) return jsonResponse({ error: `Pi payment completion failed (${completeRes.status})` }, 502);
+          const completeBody = (await completeRes.json().catch(() => null)) as PiPaymentRecord | null;
+          const completedTxid = readPiPaymentTxid(completeBody);
+          if (!recordedTxid && completedTxid && completedTxid !== txid) {
+            return jsonResponse({ error: 'Transaction id does not match the Pi payment record' }, 400);
+          }
           const now = new Date().toISOString();
-          await env.DB.prepare("UPDATE pass_orders SET status = 'completed', txid = ?, updated_at = ? WHERE payment_id = ?").bind(txid, now, paymentId).run();
-          await env.DB.prepare('UPDATE users SET pass_tier = ?, pass_unlocked_at = ?, updated_at = ? WHERE id = ?').bind(spec.id, now, now, user.id).run();
-          return jsonResponse({ ok: true, user: await getUserById(env.DB, user.id) });
+          const orderTier = String(order.tier) as PassTierId;
+          await env.DB.prepare("UPDATE pass_orders SET status = 'completed', txid = ?, updated_at = ? WHERE payment_id = ? AND user_id = ?")
+            .bind(txid, now, paymentId, user.id)
+            .run();
+          await env.DB.prepare('UPDATE users SET pass_tier = ?, pass_unlocked_at = ?, updated_at = ? WHERE id = ?')
+            .bind(orderTier, now, now, user.id)
+            .run();
+          return jsonResponse({ ok: true, user: await getUserById(env.DB, user.id), tier: orderTier });
         }
 
         return jsonResponse({ error: 'API route not found' }, 404);

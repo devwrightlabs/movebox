@@ -14,6 +14,7 @@ import {
   buildPegPayQuotes,
   buildRobotsTxt,
   buildSitemapXml,
+  parsePegPayPiUsdRate,
   quoteUsdInPi,
 } from '../../shared/routes.js';
 import {
@@ -170,4 +171,27 @@ test('Cloudflare Worker contains ZERO runtime auto-DDL statements', () => {
   assert.ok(!/ALTERs+TABLE/i.test(workerSrc), 'worker.ts must not contain ALTER TABLE');
   assert.ok(!/CREATEs+(?:UNIQUEs+)?INDEX/i.test(workerSrc), 'worker.ts must not contain CREATE INDEX');
   assert.ok(workerSrc.includes('PHOTOS_BUCKET'), 'worker.ts must use R2 PHOTOS_BUCKET binding');
+});
+
+test('parsePegPayPiUsdRate reads piUsdRate and priceUsd from live and nested PegPay payloads', () => {
+  assert.equal(parsePegPayPiUsdRate({ piUsdRate: 0.42 }), 0.42);
+  assert.equal(parsePegPayPiUsdRate({ priceUsd: 0.05711 }), 0.05711);
+  assert.equal(parsePegPayPiUsdRate({ data: { piUsdRate: 0.42 } }), 0.42);
+  assert.equal(parsePegPayPiUsdRate({ data: { priceUsd: '0.31' } }), 0.31);
+  assert.equal(parsePegPayPiUsdRate({ piUsd: 0.2 }), 0.2);
+  assert.equal(parsePegPayPiUsdRate({ nope: true }), null);
+  assert.equal(parsePegPayPiUsdRate(null), null);
+});
+
+test('session signing has no hardcoded fallback secret in Worker or Express auth', () => {
+  const workerSrc = fs.readFileSync(path.resolve(process.cwd(), 'cloudflare/worker.ts'), 'utf8');
+  const authSrc = fs.readFileSync(path.resolve(process.cwd(), 'server/auth.ts'), 'utf8');
+  for (const src of [workerSrc, authSrc]) {
+    assert.ok(!src.includes('movebox-worker-default-secret'));
+    assert.ok(!src.includes('movebox-local-dev-secret-change-in-prod'));
+    assert.ok(!/SESSION_SECRET\s*\|\|\s*['"][^'"]+['"]/.test(src), 'SESSION_SECRET must not fall back to a static string');
+    assert.ok(src.includes('crypto.getRandomValues'));
+  }
+  assert.ok(workerSrc.includes('https://pi-gateway.internal/v1/dashboard/price'));
+  assert.ok(!workerSrc.includes('INSERT OR REPLACE'));
 });

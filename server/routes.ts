@@ -13,7 +13,12 @@ import {
   DEFAULT_PEGPAY_API_URL,
   buildChecklistIcs,
   buildPegPayQuotes,
+  parsePegPayPiUsdRate,
+  piPaymentAmountMatches,
   quoteUsdInPi,
+  readPiPaymentTxid,
+  readPiPaymentUserUid,
+  type PiPaymentRecord,
 } from '../shared/routes.js';
 import {
   FREE_BOX_LIMIT,
@@ -49,9 +54,9 @@ async function fetchLivePegPayRate(): Promise<{ rate: number; source: 'pegpay_li
         signal: controller.signal,
       });
       if (res.ok) {
-        const json = (await res.json()) as { piUsd?: unknown; price?: unknown; rate?: unknown; data?: { piUsd?: unknown } };
-        const raw = Number(json.piUsd ?? json.price ?? json.rate ?? json.data?.piUsd);
-        if (Number.isFinite(raw) && raw > 0.0001 && raw < 10000) {
+        const json = await res.json();
+        const raw = parsePegPayPiUsdRate(json);
+        if (raw !== null) {
           return { rate: raw, source: 'pegpay_live' };
         }
       }
@@ -512,6 +517,16 @@ export function createApiRouter(store: LocalDatabase): express.Router {
     res.json(buildPegPayQuotes(rate, source));
   });
 
+  async function fetchPiPaymentRecord(paymentId: string, piApiKey: string): Promise<PiPaymentRecord | null> {
+    const base = (process.env.PI_API_URL || 'https://api.minepi.com').replace(/\/+$/, '');
+    const res = await fetch(`${base}/v2/payments/${encodeURIComponent(paymentId)}`, {
+      method: 'GET',
+      headers: { Authorization: `Key ${piApiKey}`, Accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as PiPaymentRecord;
+  }
+
   router.post('/pass/approve', async (req, res) => {
     const session = requireAuth(req, res);
     if (!session) return;
@@ -527,8 +542,28 @@ export function createApiRouter(store: LocalDatabase): express.Router {
       res.status(503).json({ error: 'Live Pi payment verification is not configured on this server (PI_API_KEY missing).' });
       return;
     }
-    const piPaymentsBase = (process.env.PI_PAYMENTS_API_URL || 'https://api.minepi.com/v2/payments').replace(/\/+$/, '');
-    const approveRes = await fetch(`${piPaymentsBase}/${encodeURIComponent(paymentId)}/approve`, {
+    if (store.getPassOrderByPaymentId(paymentId)) {
+      res.status(409).json({ error: 'PAYMENT_ALREADY_PROCESSED' });
+      return;
+    }
+    const { rate } = await fetchLivePegPayRate();
+    const quoted = quoteUsdInPi(spec.usdAmount, rate);
+    const expectedPiAmount = quoted.piAmount;
+    const piPayment = await fetchPiPaymentRecord(paymentId, piApiKey);
+    if (!piPayment) {
+      res.status(502).json({ error: 'Pi payment lookup failed' });
+      return;
+    }
+    if (readPiPaymentUserUid(piPayment) !== session.piUid) {
+      res.status(403).json({ error: 'Payment does not belong to this Pi account' });
+      return;
+    }
+    if (!piPaymentAmountMatches(piPayment, expectedPiAmount)) {
+      res.status(400).json({ error: 'Payment amount does not match the server-quoted Pi amount' });
+      return;
+    }
+    const base = (process.env.PI_API_URL || 'https://api.minepi.com').replace(/\/+$/, '');
+    const approveRes = await fetch(`${base}/v2/payments/${encodeURIComponent(paymentId)}/approve`, {
       method: 'POST',
       headers: { Authorization: `Key ${piApiKey}`, 'Content-Type': 'application/json' },
     });
@@ -536,17 +571,18 @@ export function createApiRouter(store: LocalDatabase): express.Router {
       res.status(502).json({ error: `Pi payment approval failed (${approveRes.status})` });
       return;
     }
-    const { rate } = await fetchLivePegPayRate();
-    const quoted = quoteUsdInPi(spec.usdAmount, rate);
-    store.recordPassOrder({
+    const inserted = store.insertApprovedPassOrder({
       userId: session.userId,
       tier: spec.id,
       usdAmount: spec.usdAmount,
-      piAmount: quoted.piAmount,
+      piAmount: expectedPiAmount,
       piUsdRate: rate,
       paymentId,
-      status: 'approved',
     });
+    if (!inserted) {
+      res.status(409).json({ error: 'PAYMENT_ALREADY_PROCESSED' });
+      return;
+    }
     res.json({ ok: true, paymentId, tier: spec.id });
   });
 
@@ -555,10 +591,8 @@ export function createApiRouter(store: LocalDatabase): express.Router {
     if (!session) return;
     const paymentId = typeof req.body?.paymentId === 'string' ? req.body.paymentId.trim() : '';
     const txid = typeof req.body?.txid === 'string' ? req.body.txid.trim() : '';
-    const tier = typeof req.body?.tier === 'string' ? (req.body.tier as PassTierId) : 'move_pass';
-    const spec = PASS_TIERS.find((t) => t.id === tier && t.usdAmount > 0);
-    if (!paymentId || !txid || !spec) {
-      res.status(400).json({ error: 'Valid paymentId, txid, and paid tier are required' });
+    if (!paymentId || !txid) {
+      res.status(400).json({ error: 'Valid paymentId and txid are required' });
       return;
     }
     const piApiKey = (process.env.PI_API_KEY || '').trim();
@@ -566,8 +600,43 @@ export function createApiRouter(store: LocalDatabase): express.Router {
       res.status(503).json({ error: 'Live Pi payment completion is not configured on this server (PI_API_KEY missing).' });
       return;
     }
-    const piPaymentsBase = (process.env.PI_PAYMENTS_API_URL || 'https://api.minepi.com/v2/payments').replace(/\/+$/, '');
-    const completeRes = await fetch(`${piPaymentsBase}/${encodeURIComponent(paymentId)}/complete`, {
+    const order = store.getPassOrderByPaymentId(paymentId);
+    if (!order) {
+      res.status(404).json({ error: 'Payment order not found' });
+      return;
+    }
+    if (order.userId !== session.userId) {
+      res.status(403).json({ error: 'Payment belongs to a different account' });
+      return;
+    }
+    if (order.status === 'completed') {
+      res.status(409).json({ error: 'PAYMENT_ALREADY_PROCESSED' });
+      return;
+    }
+    if (store.isTxidUsed(txid)) {
+      res.status(409).json({ error: 'PAYMENT_ALREADY_PROCESSED' });
+      return;
+    }
+    const piPayment = await fetchPiPaymentRecord(paymentId, piApiKey);
+    if (!piPayment) {
+      res.status(502).json({ error: 'Pi payment lookup failed' });
+      return;
+    }
+    if (readPiPaymentUserUid(piPayment) !== session.piUid) {
+      res.status(403).json({ error: 'Payment does not belong to this Pi account' });
+      return;
+    }
+    if (!piPaymentAmountMatches(piPayment, Number(order.piAmount))) {
+      res.status(400).json({ error: 'Payment amount does not match the approved Pi amount' });
+      return;
+    }
+    const recordedTxid = readPiPaymentTxid(piPayment);
+    if (recordedTxid && recordedTxid !== txid) {
+      res.status(400).json({ error: 'Transaction id does not match the Pi payment record' });
+      return;
+    }
+    const base = (process.env.PI_API_URL || 'https://api.minepi.com').replace(/\/+$/, '');
+    const completeRes = await fetch(`${base}/v2/payments/${encodeURIComponent(paymentId)}/complete`, {
       method: 'POST',
       headers: { Authorization: `Key ${piApiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ txid }),
@@ -576,19 +645,14 @@ export function createApiRouter(store: LocalDatabase): express.Router {
       res.status(502).json({ error: `Pi payment completion failed (${completeRes.status})` });
       return;
     }
-    const { rate } = await fetchLivePegPayRate();
-    const quoted = quoteUsdInPi(spec.usdAmount, rate);
-    store.recordPassOrder({
-      userId: session.userId,
-      tier: spec.id,
-      usdAmount: spec.usdAmount,
-      piAmount: quoted.piAmount,
-      piUsdRate: rate,
-      paymentId,
-      txid,
-      status: 'completed',
-    });
-    res.json({ ok: true, user: store.getUserById(session.userId) });
+    const completeBody = (await completeRes.json().catch(() => null)) as PiPaymentRecord | null;
+    const completedTxid = readPiPaymentTxid(completeBody);
+    if (!recordedTxid && completedTxid && completedTxid !== txid) {
+      res.status(400).json({ error: 'Transaction id does not match the Pi payment record' });
+      return;
+    }
+    store.completePassOrder(paymentId, txid, session.userId, order.tier);
+    res.json({ ok: true, user: store.getUserById(session.userId), tier: order.tier });
   });
 
   return router;

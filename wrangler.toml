@@ -20,3 +20,7 @@ bucket_name = "movebox-photos"
 PUBLIC_ORIGIN = "https://movebox.pages.dev"
 PEGPAY_API_URL = "https://pi-gateway-app.pages.dev"
 PI_PLATFORM_ME_URL = "https://api.minepi.com/v2/me"
+
+[[services]]
+binding = "PEGPAY"
+service = "pi-gateway"

@@ -275,3 +275,170 @@ test('MoveBox full E2E suite (Pi Auth, Boxes, 10-Box Cap, R2-ready Photos, Role-
   assert.equal(spoofPay.status, 503);
   if (prevKey) process.env.PI_API_KEY = prevKey;
 });
+
+test('PegPay live piUsdRate parsing and hardened pass approve/complete (tier lock, cross-user 403, replay 409)', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'movebox-pay-'));
+
+  const piMe = http.createServer((req, res) => {
+    const auth = req.headers.authorization || '';
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (auth === 'Bearer user-b-token') {
+      res.end(JSON.stringify({ uid: 'pi-uid-b', username: 'pioneer_bob' }));
+      return;
+    }
+    res.end(JSON.stringify({ uid: 'pi-uid-a', username: 'pioneer_alice' }));
+  });
+  await new Promise<void>((resolve) => piMe.listen(0, '127.0.0.1', resolve));
+
+  const payments = new Map<string, { user_uid: string; amount: number; transaction: { txid: string } | null }>();
+  const piPay = http.createServer((req, res) => {
+    const url = req.url || '';
+    const m = url.match(/^\/v2\/payments\/([^/]+)(?:\/(approve|complete))?$/);
+    if (!m) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'not found' }));
+      return;
+    }
+    const paymentId = decodeURIComponent(m[1]);
+    const action = m[2];
+    const record = payments.get(paymentId);
+    if (!record) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'payment missing' }));
+      return;
+    }
+    if (req.method === 'POST' && action === 'complete') {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        const body = raw ? JSON.parse(raw) as { txid?: string } : {};
+        record.transaction = { txid: body.txid || '' };
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(record));
+      });
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(record));
+  });
+  await new Promise<void>((resolve) => piPay.listen(0, '127.0.0.1', resolve));
+
+  const pegpay = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ piUsdRate: 0.42 }));
+  });
+  await new Promise<void>((resolve) => pegpay.listen(0, '127.0.0.1', resolve));
+
+  const prev = {
+    me: process.env.PI_PLATFORM_ME_URL,
+    api: process.env.PI_API_URL,
+    key: process.env.PI_API_KEY,
+    peg: process.env.PEGPAY_API_URL,
+    secret: process.env.SESSION_SECRET,
+  };
+  process.env.PI_PLATFORM_ME_URL = `http://127.0.0.1:${(piMe.address() as { port: number }).port}/v2/me`;
+  process.env.PI_API_URL = `http://127.0.0.1:${(piPay.address() as { port: number }).port}`;
+  process.env.PI_API_KEY = 'test-pi-api-key';
+  process.env.PEGPAY_API_URL = `http://127.0.0.1:${(pegpay.address() as { port: number }).port}`;
+  process.env.SESSION_SECRET = 'e2e-test-session-secret';
+
+  const { app, store } = createApp({
+    dbPath: path.join(tmpDir, 'pay.db'),
+    photosDir: path.join(tmpDir, 'photos'),
+    distDir: path.resolve(process.cwd(), 'dist'),
+  });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+
+  t.after(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => piMe.close(() => resolve()));
+    await new Promise<void>((resolve) => piPay.close(() => resolve()));
+    await new Promise<void>((resolve) => pegpay.close(() => resolve()));
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    process.env.PI_PLATFORM_ME_URL = prev.me;
+    process.env.PI_API_URL = prev.api;
+    if (prev.key === undefined) delete process.env.PI_API_KEY; else process.env.PI_API_KEY = prev.key;
+    if (prev.peg === undefined) delete process.env.PEGPAY_API_URL; else process.env.PEGPAY_API_URL = prev.peg;
+    if (prev.secret === undefined) delete process.env.SESSION_SECRET; else process.env.SESSION_SECRET = prev.secret;
+  });
+
+  const quotesRes = await fetch(`${base}/api/pass/quotes`);
+  assert.equal(quotesRes.status, 200);
+  const quotes = (await quotesRes.json()) as { rateSource: string; piUsdRate: number; tiers: Array<{ id: string; piAmount: number }> };
+  assert.equal(quotes.rateSource, 'pegpay_live');
+  assert.equal(quotes.piUsdRate, 0.42);
+  const movePass = quotes.tiers.find((tier) => tier.id === 'move_pass');
+  assert.ok(movePass);
+
+  const signIn = async (accessToken: string) => {
+    const res = await fetch(`${base}/api/auth/pi`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accessToken }),
+    });
+    assert.equal(res.status, 200);
+    return (await res.json()) as { sessionToken: string; user: { piUid: string; passTier: string } };
+  };
+  const userA = await signIn('user-a-token');
+  const userB = await signIn('user-b-token');
+
+  payments.set('pay-a-1', { user_uid: 'pi-uid-a', amount: movePass!.piAmount, transaction: null });
+
+  const approve = await fetch(`${base}/api/pass/approve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userA.sessionToken}` },
+    body: JSON.stringify({ paymentId: 'pay-a-1', tier: 'move_pass' }),
+  });
+  assert.equal(approve.status, 200);
+
+  const replayApprove = await fetch(`${base}/api/pass/approve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userA.sessionToken}` },
+    body: JSON.stringify({ paymentId: 'pay-a-1', tier: 'move_pass' }),
+  });
+  assert.equal(replayApprove.status, 409);
+  assert.equal(((await replayApprove.json()) as { error: string }).error, 'PAYMENT_ALREADY_PROCESSED');
+
+  const crossUser = await fetch(`${base}/api/pass/complete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userB.sessionToken}` },
+    body: JSON.stringify({ paymentId: 'pay-a-1', txid: 'tx-a-1', tier: 'small_office' }),
+  });
+  assert.equal(crossUser.status, 403);
+
+  const complete = await fetch(`${base}/api/pass/complete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userA.sessionToken}` },
+    body: JSON.stringify({ paymentId: 'pay-a-1', txid: 'tx-a-1', tier: 'small_office' }),
+  });
+  assert.equal(complete.status, 200);
+  const completed = (await complete.json()) as { user: { passTier: string }; tier: string };
+  assert.equal(completed.tier, 'move_pass');
+  assert.equal(completed.user.passTier, 'move_pass');
+
+  const replayComplete = await fetch(`${base}/api/pass/complete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userA.sessionToken}` },
+    body: JSON.stringify({ paymentId: 'pay-a-1', txid: 'tx-a-1', tier: 'move_pass' }),
+  });
+  assert.equal(replayComplete.status, 409);
+  assert.equal(((await replayComplete.json()) as { error: string }).error, 'PAYMENT_ALREADY_PROCESSED');
+
+  payments.set('pay-a-2', { user_uid: 'pi-uid-a', amount: movePass!.piAmount, transaction: null });
+  const approve2 = await fetch(`${base}/api/pass/approve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userA.sessionToken}` },
+    body: JSON.stringify({ paymentId: 'pay-a-2', tier: 'move_pass' }),
+  });
+  assert.equal(approve2.status, 200);
+  const reusedTxid = await fetch(`${base}/api/pass/complete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userA.sessionToken}` },
+    body: JSON.stringify({ paymentId: 'pay-a-2', txid: 'tx-a-1' }),
+  });
+  assert.equal(reusedTxid.status, 409);
+  assert.equal(((await reusedTxid.json()) as { error: string }).error, 'PAYMENT_ALREADY_PROCESSED');
+});

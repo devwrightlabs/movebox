@@ -4,8 +4,17 @@ import type { Request } from 'express';
 export const SESSION_COOKIE_NAME = 'movebox_session';
 const SESSION_TTL_SEC = 7 * 24 * 60 * 60;
 
+let processSessionSecret: string | null = null;
+
 export function getSessionSecret(): string {
-  return process.env.SESSION_SECRET || 'movebox-local-dev-secret-change-in-prod';
+  const configured = (process.env.SESSION_SECRET || '').trim();
+  if (configured) return configured;
+  if (!processSessionSecret) {
+    const bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    processSessionSecret = Buffer.from(bytes).toString('hex');
+  }
+  return processSessionSecret;
 }
 
 export function signSessionToken(payload: { userId: string; piUid: string; piUsername: string }): string {
