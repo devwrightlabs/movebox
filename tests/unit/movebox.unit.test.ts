@@ -27,14 +27,14 @@ import type { BoxRecord, ConditionProofRecord } from '../../shared/types.js';
 
 test('isPiSandbox strictly matches sandbox.minepi.com hostname and rejects spoofed lookalikes', () => {
   assert.equal(isPiSandbox({ hostname: 'sandbox.minepi.com', referrer: '', ancestorOrigins: [] }), true);
-  assert.equal(isPiSandbox({ hostname: 'movebox.pages.dev', referrer: 'https://sandbox.minepi.com/app/movebox', ancestorOrigins: [] }), true);
-  assert.equal(isPiSandbox({ hostname: 'movebox.pages.dev', referrer: '', ancestorOrigins: ['https://sandbox.minepi.com'] }), true);
+  assert.equal(isPiSandbox({ hostname: 'movebox.devwrightlabs.workers.dev', referrer: 'https://sandbox.minepi.com/app/movebox', ancestorOrigins: [] }), true);
+  assert.equal(isPiSandbox({ hostname: 'movebox.devwrightlabs.workers.dev', referrer: '', ancestorOrigins: ['https://sandbox.minepi.com'] }), true);
 
   // Spoofed lookalikes MUST return false
   assert.equal(isPiSandbox({ hostname: 'evil-sandbox.minepi.com', referrer: '', ancestorOrigins: [] }), false);
-  assert.equal(isPiSandbox({ hostname: 'movebox.pages.dev', referrer: 'https://evil-sandbox.minepi.com/app', ancestorOrigins: [] }), false);
-  assert.equal(isPiSandbox({ hostname: 'movebox.pages.dev', referrer: 'https://sandbox.minepi.com.evil.test/', ancestorOrigins: [] }), false);
-  assert.equal(isPiSandbox({ hostname: 'movebox.pages.dev', referrer: 'https://pinet.com/', ancestorOrigins: ['https://minepi.com'] }), false);
+  assert.equal(isPiSandbox({ hostname: 'movebox.devwrightlabs.workers.dev', referrer: 'https://evil-sandbox.minepi.com/app', ancestorOrigins: [] }), false);
+  assert.equal(isPiSandbox({ hostname: 'movebox.devwrightlabs.workers.dev', referrer: 'https://sandbox.minepi.com.evil.test/', ancestorOrigins: [] }), false);
+  assert.equal(isPiSandbox({ hostname: 'movebox.devwrightlabs.workers.dev', referrer: 'https://pinet.com/', ancestorOrigins: ['https://minepi.com'] }), false);
   assert.equal(isSandboxOrigin('not-a-valid-url'), false);
 });
 
@@ -89,7 +89,7 @@ test('PDF generators produce valid %PDF- bytes for QR Labels, Master Inventory, 
     moveTitle: 'Nassau Move',
     boxes,
     shareToken: 'tok_test123456',
-    origin: 'https://movebox.pages.dev',
+    origin: 'https://movebox.devwrightlabs.workers.dev',
   });
   assert.ok(qrPdf.byteLength > 1000, 'QR Labels PDF should be non-empty');
   assert.equal(Buffer.from(qrPdf.slice(0, 5)).toString('ascii'), '%PDF-');
@@ -139,16 +139,16 @@ test('SEO helpers, CSP, ICS calendar export, and BazaarNet declutter links', () 
   assert.ok(CSP_HEADER.includes("frame-ancestors 'self' https://*.pinet.com https://*.minepi.com"));
   assert.ok(!CSP_HEADER.match(/script-src[^;]*unsafe-inline/));
 
-  const sampleHtml = '<html><head><title>MoveBox</title><meta name="robots" content="index, follow" /><link rel="canonical" href="https://movebox.pages.dev/" /></head></html>';
+  const sampleHtml = '<html><head><title>MoveBox</title><meta name="robots" content="index, follow" /><link rel="canonical" href="https://movebox.devwrightlabs.workers.dev/" /></head></html>';
   const notFound = applyNotFoundSeo(sampleHtml);
   assert.ok(notFound.includes('content="noindex, nofollow"'));
   assert.ok(!notFound.includes('rel="canonical"'));
 
-  const valid = applyRouteSeo(sampleHtml, '/pass', 'https://movebox.pages.dev');
-  assert.ok(valid.includes('href="https://movebox.pages.dev/pass"'));
+  const valid = applyRouteSeo(sampleHtml, '/pass', 'https://movebox.devwrightlabs.workers.dev');
+  assert.ok(valid.includes('href="https://movebox.devwrightlabs.workers.dev/pass"'));
 
-  assert.ok(buildRobotsTxt().includes('Sitemap: https://movebox.pages.dev/sitemap.xml'));
-  assert.ok(buildSitemapXml().includes('<loc>https://movebox.pages.dev/</loc>'));
+  assert.ok(buildRobotsTxt().includes('Sitemap: https://movebox.devwrightlabs.workers.dev/sitemap.xml'));
+  assert.ok(buildSitemapXml().includes('<loc>https://movebox.devwrightlabs.workers.dev/</loc>'));
   assert.equal(buildBazaarNetSellUrl('IKEA Desk'), 'https://p2pbazaar.net/sell?title=IKEA%20Desk&ref=movebox');
   assert.equal(buildBazaarNetBrowseUrl('IKEA Desk'), 'https://p2pbazaar.net/browse?q=IKEA%20Desk&ref=movebox');
 

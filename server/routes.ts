@@ -121,16 +121,12 @@ export function createApiRouter(store: LocalDatabase): express.Router {
 
   router.get('/auth/me', (req, res) => {
     const session = verifySessionToken(extractSessionToken(req));
-    if (!session) {
-      res.status(401).json({ error: 'Not authenticated' });
-      return;
-    }
-    const user = store.getUserById(session.userId);
+    const user = session ? store.getUserById(session.userId) : null;
     if (!user) {
-      res.status(401).json({ error: 'Not authenticated' });
+      res.status(200).json({ authenticated: false, user: null });
       return;
     }
-    res.json({ user });
+    res.json({ authenticated: true, user });
   });
 
   router.post('/auth/logout', (_req, res) => {

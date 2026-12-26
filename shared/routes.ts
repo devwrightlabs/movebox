@@ -1,7 +1,7 @@
 import type { ChecklistItemRecord, PassTierSpec, PegPayQuoteResponse, PegPayTierQuote } from './types.js';
 import { PASS_TIERS } from './types.js';
 
-export const DEFAULT_PUBLIC_ORIGIN = 'https://movebox.pages.dev';
+export const DEFAULT_PUBLIC_ORIGIN = 'https://movebox.devwrightlabs.workers.dev';
 export const DEFAULT_PEGPAY_API_URL = 'https://pi-gateway-app.pages.dev';
 export const DEFAULT_FALLBACK_PI_USD_RATE = 0.05711;
 

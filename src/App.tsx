@@ -35,7 +35,7 @@ export function App() {
   const refreshUser = useCallback(async () => {
     try {
       const res = await api.getMe();
-      setUser(res.user);
+      setUser(res.authenticated === false || !res.user ? null : res.user);
     } catch {
       setUser(null);
     } finally {

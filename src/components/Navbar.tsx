@@ -89,7 +89,7 @@ export function Navbar({ pathname, user, offline, onNavigate, onSignIn, onSignOu
                 Sign out
               </button>
             </>
-          ) : (
+          ) : pathname === '/' ? null : (
             <button type="button" className="btn btn-amber btn-sm" onClick={onSignIn} disabled={signingIn}>
               {signingIn ? 'Connecting…' : 'Sign in with Pi'}
             </button>
