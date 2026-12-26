@@ -47,7 +47,7 @@ import {
 
 export interface Env {
   DB: D1Database;
-  PHOTOS_BUCKET: R2Bucket;
+  PHOTOS_BUCKET?: R2Bucket;
   ASSETS: Fetcher;
   PEGPAY?: Fetcher;
   SESSION_SECRET?: string;
@@ -86,6 +86,16 @@ function withSecurityHeaders(res: Response, extra?: Record<string, string>): Res
     }
   }
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
+function photoStorageUnavailable(): Response {
+  return jsonResponse(
+    {
+      error: 'PHOTO_STORAGE_UNAVAILABLE',
+      message: 'Photo storage is temporarily unavailable while storage setup completes.',
+    },
+    503,
+  );
 }
 
 function jsonResponse(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
@@ -369,6 +379,7 @@ export default {
         // Public photo read from R2
         const photoMatch = pathname.match(/^\/api\/photos\/(p_[a-f0-9]{32}\.(jpg|png|webp))$/);
         if (method === 'GET' && photoMatch) {
+          if (!env.PHOTOS_BUCKET) return photoStorageUnavailable();
           const key = photoMatch[1];
           const obj = await env.PHOTOS_BUCKET.get(key);
           if (!obj) return jsonResponse({ error: 'Photo not found' }, 404);
@@ -493,15 +504,20 @@ export default {
           return jsonResponse({ role, moveTitle: owner.moveTitle, box: role === 'mover' ? toMoverBox(full) : full });
         }
 
+        // Session probe: signed-out visitors get 200 so the homepage load logs no 401.
+        // Every other protected endpoint below still returns 401 when unauthenticated.
+        if (method === 'GET' && pathname === '/api/auth/me') {
+          const meSession = await verifySessionToken(secret, extractSessionToken(request));
+          const meUser = meSession ? await getUserById(env.DB, meSession.userId) : null;
+          if (!meUser) return jsonResponse({ authenticated: false, user: null });
+          return jsonResponse({ authenticated: true, user: meUser });
+        }
+
         // --- Authenticated API Routes ---
         const session = await verifySessionToken(secret, extractSessionToken(request));
         if (!session) return jsonResponse({ error: 'Authentication required' }, 401);
         const user = await getUserById(env.DB, session.userId);
         if (!user) return jsonResponse({ error: 'Session user not found' }, 401);
-
-        if (method === 'GET' && pathname === '/api/auth/me') {
-          return jsonResponse({ user });
-        }
 
         if (method === 'PATCH' && pathname === '/api/me/move') {
           const body = await readJsonBody(request);
@@ -527,6 +543,7 @@ export default {
           const digest = await sha256Hex(bytes);
           const key = `p_${crypto.randomUUID().replace(/-/g, '')}.${ext}`;
           const finalType = contentType === 'image/jpg' ? 'image/jpeg' : contentType;
+          if (!env.PHOTOS_BUCKET) return photoStorageUnavailable();
           await env.PHOTOS_BUCKET.put(key, bytes, { httpMetadata: { contentType: finalType } });
           return jsonResponse({ key, url: `/api/photos/${key}`, sha256: digest, contentType: finalType, bytes: bytes.byteLength }, 201);
         }

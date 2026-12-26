@@ -5,4 +5,4 @@ Disallow: /mover/
 Disallow: /household/
 Disallow: /peek/
 
-Sitemap: https://movebox.pages.dev/sitemap.xml
+Sitemap: https://movebox.devwrightlabs.workers.dev/sitemap.xml

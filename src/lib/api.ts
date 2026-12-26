@@ -150,7 +150,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ accessToken }),
     }),
-  getMe: () => apiFetch<{ user: UserProfile }>('/api/auth/me'),
+  getMe: () => apiFetch<{ authenticated?: boolean; user?: UserProfile | null }>('/api/auth/me'),
   logout: () => apiFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   updateMoveSettings: (patch: { moveDate?: string | null; moveTitle?: string }) =>
     apiFetch<{ user: UserProfile }>('/api/me/move', { method: 'PATCH', body: JSON.stringify(patch) }),

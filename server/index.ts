@@ -89,7 +89,7 @@ export function createApp(opts: ServerOptions = {}) {
     const indexPath = path.join(distDir, 'index.html');
     const rawHtml = fs.existsSync(indexPath)
       ? fs.readFileSync(indexPath, 'utf8')
-      : '<!doctype html><html><head><title>MoveBox</title><meta name="robots" content="index, follow" /><link rel="canonical" href="https://movebox.pages.dev/" /></head><body><div id="root"></div></body></html>';
+      : '<!doctype html><html><head><title>MoveBox</title><meta name="robots" content="index, follow" /><link rel="canonical" href="https://movebox.devwrightlabs.workers.dev/" /></head><body><div id="root"></div></body></html>';
 
     const pathname = req.path;
     let isFound = false;

@@ -17,7 +17,7 @@ binding = "PHOTOS_BUCKET"
 bucket_name = "movebox-photos"
 
 [vars]
-PUBLIC_ORIGIN = "https://movebox.pages.dev"
+PUBLIC_ORIGIN = "https://movebox.devwrightlabs.workers.dev"
 PEGPAY_API_URL = "https://pi-gateway-app.pages.dev"
 PI_PLATFORM_ME_URL = "https://api.minepi.com/v2/me"
 
