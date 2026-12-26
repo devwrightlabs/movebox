@@ -10,7 +10,7 @@ run_worker_first = true
 [[d1_databases]]
 binding = "DB"
 database_name = "movebox-db"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "72f05e75-4743-4733-b0e1-b74c803cf635"
 
 [[r2_buckets]]
 binding = "PHOTOS_BUCKET"
