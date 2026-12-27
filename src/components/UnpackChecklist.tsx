@@ -7,6 +7,7 @@ import {
   observeMarkedUnpacked,
   parseUnpackUndoMemory,
   pruneDeletedUnpackUndo,
+  UNPACK_UNDO_KEY,
   rememberUnpackPrevious,
   rowUndoDecision,
   unpackUndoKey,
@@ -40,6 +41,7 @@ export function UnpackChecklist({
   boxes,
   loading,
   error,
+  fromCache = false,
   offline,
   onRetry,
   onSetStatus,
@@ -49,6 +51,8 @@ export function UnpackChecklist({
   boxes: BoxRecord[];
   loading: boolean;
   error: string | null;
+  /** True when the box list came from the offline cache, which may be incomplete. */
+  fromCache?: boolean;
   offline: boolean;
   onRetry: () => void;
   onSetStatus: (boxId: string, status: BoxStatus) => Promise<void>;
@@ -85,6 +89,15 @@ export function UnpackChecklist({
     setUndoMemory(next);
   }
 
+  // The old shared undo key cannot be attributed to one account; delete it.
+  useEffect(() => {
+    try {
+      window.localStorage.removeItem(UNPACK_UNDO_KEY);
+    } catch {
+      // Storage blocked; nothing to delete.
+    }
+  }, []);
+
   // When a different user is shown, load that user's own undo records.
   useEffect(() => {
     if (loadedUserRef.current === userId) return;
@@ -101,10 +114,11 @@ export function UnpackChecklist({
   useEffect(() => {
     updateUndoMemory((latest) => {
       const observed = observeMarkedUnpacked(latest, boxes);
-      return loading || error ? observed : pruneDeletedUnpackUndo(observed, boxes);
+      // A cached list may be stale or partial, so never prune from it.
+      return loading || error || fromCache ? observed : pruneDeletedUnpackUndo(observed, boxes);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [boxes, loading, error, userId]);
+  }, [boxes, loading, error, fromCache, userId]);
 
   async function change(box: BoxRecord, status: BoxStatus, remember: boolean) {
     setBusyId(box.id);

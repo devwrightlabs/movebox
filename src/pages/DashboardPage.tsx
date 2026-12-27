@@ -61,10 +61,10 @@ export function DashboardPage({ user, offline, onNotify, onNavigate, onRefreshUs
     try {
       const res = await api.listBoxes();
       setBoxes(res.boxes);
-      saveOfflineManifest(res.boxes);
+      saveOfflineManifest(user.id, res.boxes);
       setUsingCache(false);
     } catch (err) {
-      const cached = loadOfflineManifest();
+      const cached = loadOfflineManifest(user.id);
       if (cached) {
         setBoxes(cached.boxes);
         setUsingCache(true);
@@ -78,7 +78,9 @@ export function DashboardPage({ user, offline, onNotify, onNavigate, onRefreshUs
 
   useEffect(() => {
     loadBoxes();
-  }, []);
+    // Reload when a different account is shown, so its own cache is used.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user.id]);
 
   const filteredBoxes = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -179,7 +181,7 @@ export function DashboardPage({ user, offline, onNotify, onNavigate, onRefreshUs
       });
       const next = [res.box, ...boxes];
       setBoxes(next);
-      saveOfflineManifest(next);
+      saveOfflineManifest(user.id, next);
       lastRoomRef.current = { room, priorities };
       setItemsText('');
       setNotes('');
@@ -206,7 +208,7 @@ export function DashboardPage({ user, offline, onNotify, onNavigate, onRefreshUs
       const res = await api.updateBox(boxId, { status });
       const next = boxes.map((b) => (b.id === boxId ? res.box : b));
       setBoxes(next);
-      saveOfflineManifest(next);
+      saveOfflineManifest(user.id, next);
       onNotify(`${res.box.boxCode} marked ${BOX_STATUS_LABELS[status]}.`, 'success');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Status update failed', 'error');
@@ -220,7 +222,7 @@ export function DashboardPage({ user, offline, onNotify, onNavigate, onRefreshUs
       await api.deleteBox(box.id);
       const next = boxes.filter((b) => b.id !== box.id);
       setBoxes(next);
-      saveOfflineManifest(next);
+      saveOfflineManifest(user.id, next);
       onRefreshUser();
       onNotify(`Removed ${box.boxCode}.`, 'info');
     } catch (err) {
@@ -478,6 +480,7 @@ export function DashboardPage({ user, offline, onNotify, onNavigate, onRefreshUs
         boxes={boxes}
         loading={loading}
         error={error}
+        fromCache={usingCache}
         offline={offline || usingCache}
         onRetry={() => void loadBoxes()}
         onSetStatus={(boxId, status) => handleStatusChange(boxId, status)}
