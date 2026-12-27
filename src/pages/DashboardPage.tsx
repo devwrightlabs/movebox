@@ -1,3 +1,4 @@
+import { MoveDayPlanner } from '../components/MoveDayPlanner';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiError,
@@ -261,6 +262,8 @@ export function DashboardPage({ user, offline, onNotify, onNavigate, onRefreshUs
           </button>
         </div>
       )}
+
+      <MoveDayPlanner boxes={boxes} onNotify={onNotify} />
 
       {/* Instant "Where Is My X?" Search */}
       <section className="card stack" aria-labelledby="search-heading">
