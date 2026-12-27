@@ -107,3 +107,62 @@ test('clearing the move date offers the dated order back to the undated move', (
   assert.deepEqual(cleared.dateChangeOffer?.order, ['Garage']);
   assert.equal(cleared.order, null);
 });
+
+test('accepting a stale offer does not overwrite an order another tab saved after the offer appeared', () => {
+  const storage = memoryStorage();
+  writeRoomOrder(storage, 'user_a', scope('user_a', '2027-01-10'), ['Garage', 'Kitchen']);
+  readMoveRoomOrder(storage, 'user_a', '2027-01-10');
+  const offer = readMoveRoomOrder(storage, 'user_a', '2027-06-01').dateChangeOffer!;
+  assert.equal(offer.targetHasOrder, false);
+  assert.equal(offer.targetOrderAtOffer, null);
+  assert.equal(offer.fromDate, '2027-01-10');
+  assert.equal(offer.toDate, '2027-06-01');
+
+  // Another tab saves its own order for the new date while this offer is still open.
+  writeRoomOrder(storage, 'user_a', scope('user_a', '2027-06-01'), ['Bedroom', 'Kitchen', 'Garage']);
+  const stale = acceptDateChangeCarry(storage, 'user_a', offer);
+  assert.equal(stale.status, 'target-changed');
+  if (stale.status !== 'target-changed') return;
+  assert.equal(stale.offer.targetHasOrder, true);
+  assert.deepEqual(stale.offer.targetOrderAtOffer, ['Bedroom', 'Kitchen', 'Garage']);
+  assert.deepEqual(stale.offer.order, ['Garage', 'Kitchen']);
+  assert.equal(stale.offer.fromDate, '2027-01-10');
+  assert.deepEqual(
+    JSON.parse(storage.data[scopedOrderKey('user_a', scope('user_a', '2027-06-01'))]),
+    ['Bedroom', 'Kitchen', 'Garage'],
+    'the other tab order is left in place'
+  );
+
+  // After the warning is shown again, a second accept replaces it only if it has not changed again.
+  const confirmed = acceptDateChangeCarry(storage, 'user_a', stale.offer);
+  assert.equal(confirmed.status, 'carried');
+  assert.deepEqual(readMoveRoomOrder(storage, 'user_a', '2027-06-01').order, ['Garage', 'Kitchen']);
+});
+
+test('accepting still replaces when the target order is the one the offer already warned about', () => {
+  const storage = memoryStorage();
+  writeRoomOrder(storage, 'user_a', scope('user_a', '2027-01-10'), ['Garage', 'Kitchen']);
+  writeRoomOrder(storage, 'user_a', scope('user_a', '2027-06-01'), ['Bedroom']);
+  readMoveRoomOrder(storage, 'user_a', '2027-01-10');
+  const offer = readMoveRoomOrder(storage, 'user_a', '2027-06-01').dateChangeOffer!;
+  assert.equal(offer.targetHasOrder, true);
+  assert.deepEqual(offer.targetOrderAtOffer, ['Bedroom']);
+  const result = acceptDateChangeCarry(storage, 'user_a', offer);
+  assert.equal(result.status, 'carried');
+  assert.deepEqual(readMoveRoomOrder(storage, 'user_a', '2027-06-01').order, ['Garage', 'Kitchen']);
+});
+
+test('changing the date twice without answering still offers the first date and names that date', () => {
+  const storage = memoryStorage();
+  writeRoomOrder(storage, 'user_a', scope('user_a', '2027-01-10'), ['Garage', 'Kitchen']);
+  writeRoomOrder(storage, 'user_a', scope('user_a', '2027-03-15'), ['Bedroom']);
+  readMoveRoomOrder(storage, 'user_a', '2027-01-10');
+  const firstChange = readMoveRoomOrder(storage, 'user_a', '2027-03-15');
+  assert.equal(firstChange.dateChangeOffer?.fromDate, '2027-01-10');
+  assert.equal(firstChange.dateChangeOffer?.toDate, '2027-03-15');
+  const secondChange = readMoveRoomOrder(storage, 'user_a', '2027-09-01');
+  assert.ok(secondChange.dateChangeOffer);
+  assert.equal(secondChange.dateChangeOffer?.fromDate, '2027-01-10', 'offer still comes from the unanswered first date');
+  assert.equal(secondChange.dateChangeOffer?.toDate, '2027-09-01');
+  assert.deepEqual(secondChange.dateChangeOffer?.order, ['Garage', 'Kitchen']);
+});
