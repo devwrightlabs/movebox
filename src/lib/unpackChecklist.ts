@@ -185,6 +185,15 @@ export type UnpackUndoMemory = Record<string, UnpackUndoRecord>;
 
 export const UNPACK_UNDO_KEY = 'movebox-unpack-undo-memory';
 
+/**
+ * Storage key for one user's undo memory, so two accounts on the same device
+ * do not see or overwrite each other's undo records. The old shared key is not
+ * read, because its records cannot be attributed to one account.
+ */
+export function unpackUndoKey(userId: string): string {
+  return UNPACK_UNDO_KEY + ':' + encodeURIComponent(userId);
+}
+
 const UNPACK_STATUSES: readonly UnpackStatus[] = ['packed', 'loaded', 'unloaded', 'unpacked'];
 
 function isUnpackStatus(value: unknown): value is UnpackStatus {
@@ -247,6 +256,43 @@ export function observeMarkedUnpacked(
     }
   }
   return changed ? next : memory;
+}
+
+/**
+ * Drop undo records for boxes that no longer exist. Returns the same object
+ * when nothing was removed.
+ */
+export function pruneDeletedUnpackUndo(
+  memory: UnpackUndoMemory,
+  boxes: ReadonlyArray<{ id: string }>
+): UnpackUndoMemory {
+  const ids = new Set(boxes.map((box) => box.id));
+  const stale = Object.keys(memory).filter((id) => !ids.has(id));
+  if (stale.length === 0) return memory;
+  const next = { ...memory };
+  for (const id of stale) delete next[id];
+  return next;
+}
+
+export type RowUndoDecision =
+  | { action: 'restore'; status: UnpackStatus }
+  | { action: 'skip'; reason: 'changed' };
+
+/**
+ * Decide what an unpacked box's own Undo should do. Uses the same updatedAt
+ * check as the banner Undo: if the box was edited after this checklist marked
+ * it unpacked (for example changed in the manifest and later marked unpacked
+ * again), the remembered previous status is outdated, so Undo is skipped.
+ */
+export function rowUndoDecision(
+  box: { id: string; status: UnpackStatus; updatedAt: string },
+  memory: UnpackUndoMemory
+): RowUndoDecision {
+  const rec = memory[box.id];
+  if (rec && rec.markedUpdatedAt !== null && rec.markedUpdatedAt !== box.updatedAt) {
+    return { action: 'skip', reason: 'changed' };
+  }
+  return { action: 'restore', status: rec ? rec.previous : 'unloaded' };
 }
 
 /**

@@ -474,6 +474,7 @@ export function DashboardPage({ user, offline, onNotify, onNavigate, onRefreshUs
       )}
 
       <UnpackChecklist
+        userId={user.id}
         boxes={boxes}
         loading={loading}
         error={error}
