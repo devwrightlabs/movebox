@@ -76,23 +76,32 @@ export function moveRoom(order: string[], room: string, direction: -1 | 1): stri
   return copy;
 }
 
+function isFragile(box: MoveBoxLike): boolean {
+  return box.priorities.includes('fragile');
+}
+
 /**
  * The truck is last-in, first-out. Boxes you need first at the new home
  * (Night 1, then the first unload rooms) must be loaded last, nearest the door.
  * Heavy boxes go in earlier so they sit on the floor of the truck.
+ * Fragile boxes are loaded last of all so they ride on top, where nothing is
+ * stacked on them. Night 1 boxes stay the last non-fragile boxes loaded, so
+ * they are still right by the door once the fragile top layer comes off.
  */
 export function buildLoadOrder(boxes: MoveBoxLike[], unloadRooms: string[]): LoadStep[] {
   const rank = new Map(unloadRooms.map((room, i) => [room, i]));
   const unloadSequence = boxes.slice().sort((a, b) => {
+    // Fragile boxes come off first (they were loaded last, on top).
+    const aFragile = isFragile(a) ? 0 : 1;
+    const bFragile = isFragile(b) ? 0 : 1;
+    if (aFragile !== bFragile) return aFragile - bFragile;
     const aNight = a.priorities.includes('night1') ? 0 : 1;
     const bNight = b.priorities.includes('night1') ? 0 : 1;
     if (aNight !== bNight) return aNight - bNight;
     const aRoom = rank.get(a.room) ?? 999;
     const bRoom = rank.get(b.room) ?? 999;
     if (aRoom !== bRoom) return aRoom - bRoom;
-    // Within a room, unload fragile after sturdier boxes so they are not crushed,
-    // which means fragile is loaded earlier... keep stable by code for the unload list,
-    // then reverse for loading. Heavy first off is not desired; heavy last off.
+    // Within a room, heavy boxes come off last, so they were loaded first and sit low.
     const aHeavy = a.isHeavy ? 1 : 0;
     const bHeavy = b.isHeavy ? 1 : 0;
     if (aHeavy !== bHeavy) return aHeavy - bHeavy;
@@ -100,11 +109,16 @@ export function buildLoadOrder(boxes: MoveBoxLike[], unloadRooms: string[]): Loa
   });
 
   const loadSequence = unloadSequence.slice().reverse();
+  const fragileCount = loadSequence.filter(isFragile).length;
   return loadSequence.map((box, i) => {
     const reasons: string[] = [];
-    if (box.priorities.includes('night1')) reasons.push('Night 1 — keep near the truck door');
-    if (box.isHeavy) reasons.push('Heavy — load early, low in the truck');
-    if (box.priorities.includes('fragile')) reasons.push('Fragile');
+    const fragile = isFragile(box);
+    if (fragile) reasons.push('Fragile — load last, keep on top');
+    if (box.priorities.includes('night1')) {
+      reasons.push(fragileCount > 0 && !fragile ? 'Night 1 — keep near the truck door, under the fragile top layer' : 'Night 1 — keep near the truck door');
+    }
+    if (box.isHeavy && !fragile) reasons.push('Heavy — load early, low in the truck');
+    if (box.isHeavy && fragile) reasons.push('Heavy but fragile — still keep on top');
     if (box.priorities.includes('storage')) reasons.push('Storage');
     if (reasons.length === 0) reasons.push(box.room);
     return {
@@ -113,9 +127,67 @@ export function buildLoadOrder(boxes: MoveBoxLike[], unloadRooms: string[]): Loa
       room: box.room,
       reason: reasons.join(' · '),
       heavy: box.isHeavy,
-      fragile: box.priorities.includes('fragile'),
+      fragile,
     };
   });
+}
+
+export interface StackWarning {
+  fragileCode: string;
+  heavyCode: string;
+  message: string;
+}
+
+/**
+ * Standout feature: crush-risk check.
+ * A fragile box is at risk when a heavy box is loaded after it, because that
+ * heavy box ends up on top of it. The planned order avoids this, but the check
+ * also catches a crew that loads differently from the plan.
+ */
+export function findCrushRisks(steps: LoadStep[]): StackWarning[] {
+  const warnings: StackWarning[] = [];
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    if (!step.fragile) continue;
+    const heavyAfter = steps.slice(i + 1).find((later) => later.heavy && !later.fragile);
+    if (heavyAfter) {
+      warnings.push({
+        fragileCode: step.boxCode,
+        heavyCode: heavyAfter.boxCode,
+        message:
+          step.boxCode +
+          ' is fragile but ' +
+          heavyAfter.boxCode +
+          ' is loaded after it and would sit on top. Move ' +
+          step.boxCode +
+          ' to the top layer.',
+      });
+    }
+  }
+  return warnings;
+}
+
+export interface TopLayerPlan {
+  fragileCodes: string[];
+  night1Codes: string[];
+  summary: string;
+}
+
+/** What should be nearest the door: fragile boxes on top, Night 1 boxes just under them. */
+export function topLayerPlan(steps: LoadStep[]): TopLayerPlan {
+  const fragileCodes = steps.filter((s) => s.fragile).map((s) => s.boxCode);
+  const night1Codes = steps.filter((s) => !s.fragile && /Night 1/.test(s.reason)).map((s) => s.boxCode);
+  let summary: string;
+  if (steps.length === 0) summary = 'No boxes to load yet.';
+  else if (fragileCodes.length === 0) summary = 'No fragile boxes. Load Night 1 boxes last so they are first off.';
+  else {
+    summary =
+      'Top layer, loaded last: ' +
+      fragileCodes.join(', ') +
+      '.' +
+      (night1Codes.length ? ' Just under them, Night 1: ' + night1Codes.join(', ') + '.' : '');
+  }
+  return { fragileCodes, night1Codes, summary };
 }
 
 export function formatLoadOrderText(steps: LoadStep[], unloadRooms: string[]): string {
@@ -171,4 +243,72 @@ export function formatMissingSweepText(sweep: MissingSweep): string {
     lines.push('Not loaded yet: ' + sweep.notLoaded.map((b) => b.boxCode + ' (' + b.room + ')').join(', '));
   }
   return lines.join('\n');
+}
+
+export const LEGACY_ORDER_KEY = 'movebox-unload-room-order';
+const CLAIM_KEY = 'movebox-unload-room-order:legacy-claimed-by';
+
+export interface OrderStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+function cleanPart(value: string): string {
+  return encodeURIComponent(String(value || '').trim() || 'unknown');
+}
+
+/** Each signed-in user and each move gets its own saved unload order. */
+export function scopedOrderKey(userId: string, moveId: string): string {
+  return LEGACY_ORDER_KEY + ':' + cleanPart(userId) + ':' + cleanPart(moveId);
+}
+
+/**
+ * One move per account today; the move is identified by the account plus its
+ * move date when set, so a later move on the same account starts fresh.
+ * Renaming the move does not lose the saved order.
+ */
+export function moveScopeId(user: { id: string; moveDate: string | null }): string {
+  const date = (user.moveDate || '').trim();
+  return date ? user.id + '@' + date : user.id;
+}
+
+function parseOrder(raw: string | null): string[] | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return null;
+    const rooms = parsed.filter((room): room is string => typeof room === 'string' && room.trim().length > 0).slice(0, 40);
+    return rooms.length ? rooms : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Read this user+move order. If none is saved yet, adopt the old shared key once,
+ * copy it into the scoped key, and remove the old key so another user or move on
+ * this device does not inherit it. Corrupt saved data is ignored.
+ */
+export function readRoomOrder(storage: OrderStorage, userId: string, moveId: string): string[] | null {
+  const key = scopedOrderKey(userId, moveId);
+  const scoped = parseOrder(storage.getItem(key));
+  if (scoped) return scoped;
+  const legacyRaw = storage.getItem(LEGACY_ORDER_KEY);
+  if (legacyRaw === null) return null;
+  const claimedBy = storage.getItem(CLAIM_KEY);
+  if (claimedBy && claimedBy !== key) return null;
+  const legacy = parseOrder(legacyRaw);
+  try {
+    if (legacy) storage.setItem(key, JSON.stringify(legacy));
+    storage.setItem(CLAIM_KEY, key);
+    storage.removeItem(LEGACY_ORDER_KEY);
+  } catch {
+    /* keep going with whatever we could read */
+  }
+  return legacy;
+}
+
+export function writeRoomOrder(storage: OrderStorage, userId: string, moveId: string, order: string[]): void {
+  storage.setItem(scopedOrderKey(userId, moveId), JSON.stringify(order));
 }

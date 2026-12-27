@@ -2,20 +2,27 @@ import { useEffect, useMemo, useState } from 'react';
 import type { BoxRecord } from '../../shared/types';
 import {
   buildLoadOrder,
+  findCrushRisks,
   formatLoadOrderText,
   formatMissingSweepText,
   moveRoom,
+  moveScopeId,
   normalizeRoomOrder,
+  readRoomOrder,
   sweepMissingBoxes,
+  topLayerPlan,
+  writeRoomOrder,
 } from '../lib/moveDayPlan';
-
-const ORDER_KEY = 'movebox-unload-room-order';
 
 export function MoveDayPlanner({
   boxes,
+  userId,
+  moveDate,
   onNotify,
 }: {
   boxes: BoxRecord[];
+  userId: string;
+  moveDate: string | null;
   onNotify: (text: string, tone?: 'success' | 'error' | 'info') => void;
 }) {
   const [roomOrder, setRoomOrder] = useState<string[]>([]);
@@ -24,21 +31,22 @@ export function MoveDayPlanner({
   useEffect(() => {
     let saved: string[] | null = null;
     try {
-      const raw = localStorage.getItem(ORDER_KEY);
-      if (raw) saved = JSON.parse(raw) as string[];
+      saved = readRoomOrder(localStorage, userId, moveScopeId({ id: userId, moveDate }));
     } catch {
       saved = null;
     }
     setRoomOrder(normalizeRoomOrder(saved, boxes));
-  }, [boxes]);
+  }, [boxes, userId, moveDate]);
 
   const steps = useMemo(() => buildLoadOrder(boxes, roomOrder), [boxes, roomOrder]);
   const sweep = useMemo(() => sweepMissingBoxes(boxes), [boxes]);
+  const crushRisks = useMemo(() => findCrushRisks(steps), [steps]);
+  const topLayer = useMemo(() => topLayerPlan(steps), [steps]);
 
   function saveOrder(next: string[]) {
     setRoomOrder(next);
     try {
-      localStorage.setItem(ORDER_KEY, JSON.stringify(next));
+      writeRoomOrder(localStorage, userId, moveScopeId({ id: userId, moveDate }), next);
     } catch {
       onNotify('Could not save the room order on this device.', 'error');
     }
@@ -125,6 +133,28 @@ export function MoveDayPlanner({
             >
               Copy load order for the crew
             </button>
+          </div>
+
+          <div data-testid="crush-risk-check">
+            <h3>Top layer &amp; crush-risk check</h3>
+            <p className="muted small">
+              Fragile boxes break when something heavy rides on them. This plan loads them last so they stay on top,
+              then checks the order for any fragile box that would still end up under a heavy one.
+            </p>
+            <div className="alert alert-info" role="status">
+              <span>{topLayer.summary}</span>
+            </div>
+            {crushRisks.length === 0 ? (
+              <p className="muted small" role="status">No crush risk in this load order.</p>
+            ) : (
+              <ul className="stack">
+                {crushRisks.map((risk) => (
+                  <li key={risk.fragileCode + risk.heavyCode} className="alert alert-warn" role="status">
+                    {risk.message}
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         </>
       )}
