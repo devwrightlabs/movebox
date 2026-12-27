@@ -1,28 +1,29 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { BoxRecord, BoxStatus } from '../../shared/types';
 import {
-  UNPACK_UNDO_KEY,
   bannerUndoDecision,
   buildUnpackChecklist,
   forgetUnpackUndo,
   observeMarkedUnpacked,
   parseUnpackUndoMemory,
+  pruneDeletedUnpackUndo,
   rememberUnpackPrevious,
-  rowUndoStatus,
+  rowUndoDecision,
+  unpackUndoKey,
   type UnpackUndoMemory,
 } from '../lib/unpackChecklist';
 
-function readUndoMemory(): UnpackUndoMemory {
+function readUndoMemory(userId: string): UnpackUndoMemory {
   try {
-    return parseUnpackUndoMemory(window.localStorage.getItem(UNPACK_UNDO_KEY));
+    return parseUnpackUndoMemory(window.localStorage.getItem(unpackUndoKey(userId)));
   } catch {
     return {};
   }
 }
 
-function writeUndoMemory(memory: UnpackUndoMemory) {
+function writeUndoMemory(userId: string, memory: UnpackUndoMemory) {
   try {
-    window.localStorage.setItem(UNPACK_UNDO_KEY, JSON.stringify(memory));
+    window.localStorage.setItem(unpackUndoKey(userId), JSON.stringify(memory));
   } catch {
     // Storage can be full or blocked; the in-memory copy still works for this visit.
   }
@@ -35,6 +36,7 @@ function writeUndoMemory(memory: UnpackUndoMemory) {
  * boxes, puts Night 1 boxes first, and lets you tick a box unpacked in one tap.
  */
 export function UnpackChecklist({
+  userId,
   boxes,
   loading,
   error,
@@ -42,6 +44,8 @@ export function UnpackChecklist({
   onRetry,
   onSetStatus,
 }: {
+  /** Signed-in user; undo records are stored separately for each user. */
+  userId: string;
   boxes: BoxRecord[];
   loading: boolean;
   error: string | null;
@@ -57,23 +61,50 @@ export function UnpackChecklist({
   const [lastChange, setLastChange] = useState<{ id: string; boxCode: string; previous: BoxStatus } | null>(null);
   const [doneNote, setDoneNote] = useState('');
   const [undoMemory, setUndoMemory] = useState<UnpackUndoMemory>(() =>
-    typeof window === 'undefined' ? {} : readUndoMemory()
+    typeof window === 'undefined' ? {} : readUndoMemory(userId)
   );
+  // Last memory this component wrote or read, used only when storage is blocked.
+  const memoryRef = useRef<UnpackUndoMemory>(undoMemory);
+  const loadedUserRef = useRef(userId);
 
-  function saveUndoMemory(next: UnpackUndoMemory) {
+  /**
+   * Apply a change to the latest stored memory rather than this render's copy,
+   * so quickly marking two boxes (before a re-render) keeps both records.
+   */
+  function updateUndoMemory(mutate: (latest: UnpackUndoMemory) => UnpackUndoMemory) {
+    let latest = memoryRef.current;
+    try {
+      const raw = window.localStorage.getItem(unpackUndoKey(userId));
+      if (raw !== null) latest = parseUnpackUndoMemory(raw);
+    } catch {
+      // Storage blocked; fall back to the last in-memory copy.
+    }
+    const next = mutate(latest);
+    memoryRef.current = next;
+    if (next !== latest) writeUndoMemory(userId, next);
     setUndoMemory(next);
-    writeUndoMemory(next);
   }
 
-  // Once a box we marked unpacked shows up as unpacked, note its updatedAt so a
-  // later edit to that box can be detected before the banner Undo runs.
+  // When a different user is shown, load that user's own undo records.
   useEffect(() => {
-    setUndoMemory((cur) => {
-      const next = observeMarkedUnpacked(cur, boxes);
-      if (next !== cur) writeUndoMemory(next);
-      return next;
+    if (loadedUserRef.current === userId) return;
+    loadedUserRef.current = userId;
+    const own = typeof window === 'undefined' ? {} : readUndoMemory(userId);
+    memoryRef.current = own;
+    setUndoMemory(own);
+    setLastChange(null);
+  }, [userId]);
+
+  // Once a box we marked unpacked shows up as unpacked, note its updatedAt so a
+  // later edit to that box can be detected before Undo runs. Also drop records
+  // for boxes that were deleted, once the box list has loaded successfully.
+  useEffect(() => {
+    updateUndoMemory((latest) => {
+      const observed = observeMarkedUnpacked(latest, boxes);
+      return loading || error ? observed : pruneDeletedUnpackUndo(observed, boxes);
     });
-  }, [boxes]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [boxes, loading, error, userId]);
 
   async function change(box: BoxRecord, status: BoxStatus, remember: boolean) {
     setBusyId(box.id);
@@ -86,10 +117,10 @@ export function UnpackChecklist({
       await onSetStatus(box.id, status);
       if (remember) {
         setLastChange({ id: box.id, boxCode: box.boxCode, previous: box.status });
-        saveUndoMemory(rememberUnpackPrevious(undoMemory, box.id, box.status));
+        updateUndoMemory((latest) => rememberUnpackPrevious(latest, box.id, box.status));
       } else {
         setLastChange(null);
-        saveUndoMemory(forgetUnpackUndo(undoMemory, box.id));
+        updateUndoMemory((latest) => forgetUnpackUndo(latest, box.id));
       }
       setDoneNote(status === 'unpacked' ? box.boxCode + ' marked unpacked.' : box.boxCode + ' marked not unpacked.');
     } catch (err) {
@@ -316,7 +347,19 @@ export function UnpackChecklist({
                               style={{ minHeight: 44, minWidth: 44 }}
                               disabled={busyId === box.id}
                               aria-label={'Mark ' + box.boxCode + ' not unpacked'}
-                              onClick={() => void change(box, rowUndoStatus(undoMemory, box.id), false)}
+                              onClick={() => {
+                                const decision = rowUndoDecision(box, undoMemory);
+                                if (decision.action === 'skip') {
+                                  setRowErrors((cur) => ({
+                                    ...cur,
+                                    [box.id]:
+                                      box.boxCode +
+                                      ' changed after it was marked unpacked, so Undo was skipped. Use the box list to set its status.',
+                                  }));
+                                  return;
+                                }
+                                void change(box, decision.status, false);
+                              }}
                             >
                               {busyId === box.id ? 'Saving…' : 'Undo'}
                             </button>
