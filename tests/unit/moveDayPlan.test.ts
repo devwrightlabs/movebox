@@ -20,11 +20,13 @@ test('night 1 rooms are unloaded first', () => {
   assert.equal(defaultUnloadRooms(boxes)[0], 'Kitchen');
 });
 
-test('load order puts night 1 boxes last so they come off first', () => {
+test('load order puts night 1 boxes last among non-fragile boxes so they come off first', () => {
   const steps = buildLoadOrder(boxes, defaultUnloadRooms(boxes));
   assert.equal(steps.length, 4);
-  assert.equal(steps[steps.length - 1].boxCode, 'BOX-002');
-  assert.match(steps[steps.length - 1].reason, /Night 1/);
+  const nonFragile = steps.filter((step) => !step.fragile);
+  assert.equal(nonFragile[nonFragile.length - 1].boxCode, 'BOX-002');
+  assert.match(nonFragile[nonFragile.length - 1].reason, /Night 1/);
+  assert.equal(steps[steps.length - 1].boxCode, 'BOX-004');
   assert.equal(steps[0].loadOrder, 1);
 });
 
