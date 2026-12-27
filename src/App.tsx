@@ -11,7 +11,8 @@ import { ClaimsPage } from './pages/ClaimsPage';
 import { ChecklistPage } from './pages/ChecklistPage';
 import { PassPage } from './pages/PassPage';
 import { NotFoundPage } from './pages/NotFoundPage';
-import { api, setStoredSessionToken } from './lib/api';
+import { api, clearOfflineManifests, setStoredSessionToken } from './lib/api';
+import { UNPACK_UNDO_KEY } from './lib/unpackChecklist';
 import { authenticateWithPi } from './lib/pi';
 import { isValidStaticAppRoute, matchGuestShareRoute, matchPeekRoute } from '../shared/routes';
 import type { UserProfile } from '../shared/types';
@@ -89,6 +90,12 @@ export function App() {
       // ignore
     }
     setStoredSessionToken(null);
+    clearOfflineManifests();
+    try {
+      window.localStorage.removeItem(UNPACK_UNDO_KEY);
+    } catch {
+      // Storage blocked; nothing to delete.
+    }
     setUser(null);
     navigate('/');
     notify('Signed out of MoveBox.', 'info');

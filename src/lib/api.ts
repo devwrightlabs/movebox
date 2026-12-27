@@ -34,10 +34,30 @@ export function setStoredSessionToken(token: string | null) {
   }
 }
 
-export function saveOfflineManifest(boxes: BoxRecord[]) {
+/**
+ * Storage key for one user's offline manifest, so two accounts on the same
+ * device never read each other's cached boxes. The old shared key is never
+ * read, because its boxes cannot be attributed to one account, and it is
+ * deleted whenever the cache is touched.
+ */
+export function offlineManifestKey(userId: string): string {
+  return OFFLINE_MANIFEST_KEY + ':' + encodeURIComponent(userId);
+}
+
+function removeLegacySharedManifest() {
+  try {
+    localStorage.removeItem(OFFLINE_MANIFEST_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function saveOfflineManifest(userId: string, boxes: BoxRecord[]) {
+  removeLegacySharedManifest();
+  if (!userId) return;
   try {
     localStorage.setItem(
-      OFFLINE_MANIFEST_KEY,
+      offlineManifestKey(userId),
       JSON.stringify({ updatedAt: new Date().toISOString(), boxes }),
     );
   } catch {
@@ -45,15 +65,35 @@ export function saveOfflineManifest(boxes: BoxRecord[]) {
   }
 }
 
-export function loadOfflineManifest(): { updatedAt: string; boxes: BoxRecord[] } | null {
+export function loadOfflineManifest(userId: string): { updatedAt: string; boxes: BoxRecord[] } | null {
+  removeLegacySharedManifest();
+  if (!userId) return null;
   try {
-    const raw = localStorage.getItem(OFFLINE_MANIFEST_KEY);
+    const raw = localStorage.getItem(offlineManifestKey(userId));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { updatedAt?: string; boxes?: BoxRecord[] };
     if (!Array.isArray(parsed.boxes)) return null;
     return { updatedAt: parsed.updatedAt || '', boxes: parsed.boxes };
   } catch {
     return null;
+  }
+}
+
+/**
+ * On sign-out, remove every cached offline manifest on this device (the old
+ * shared key and every per-user key), so no account's boxes stay cached after
+ * signing out on a shared phone.
+ */
+export function clearOfflineManifests() {
+  try {
+    const doomed: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && (key === OFFLINE_MANIFEST_KEY || key.startsWith(OFFLINE_MANIFEST_KEY + ':'))) doomed.push(key);
+    }
+    for (const key of doomed) localStorage.removeItem(key);
+  } catch {
+    // ignore storage errors
   }
 }
 
