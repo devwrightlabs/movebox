@@ -463,26 +463,121 @@ function withDateChangeOffer(
   };
 }
 
+export interface ReplaceUndo {
+  toMoveId: string;
+  /** Order that was saved for the target date before the carry replaced it. */
+  replacedOrder: string[];
+  /** Order that the carry wrote, so a later edit can be detected before undoing. */
+  carriedOrder: string[];
+}
+
 export type AcceptDateChangeResult =
-  | { status: 'carried' }
-  | { status: 'target-changed'; offer: DateChangeCarryOffer };
+  | { status: 'carried'; undo: ReplaceUndo | null; order: string[] }
+  | { status: 'target-changed'; offer: DateChangeCarryOffer }
+  | { status: 'source-changed'; offer: DateChangeCarryOffer }
+  | { status: 'source-missing'; offer: DateChangeCarryOffer };
 
 function sameOrder(a: string[] | null, b: string[] | null): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+function undoReplaceKey(userId: string, moveId: string): string {
+  return LEGACY_ORDER_KEY + ':' + cleanPart(userId) + ':undo-replace:' + cleanPart(moveId);
+}
+
+function readUndoRecord(storage: OrderStorage, userId: string, moveId: string): ReplaceUndo | null {
+  try {
+    const raw = storage.getItem(undoReplaceKey(userId, moveId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ReplaceUndo>;
+    const replaced = Array.isArray(parsed.replacedOrder) ? parsed.replacedOrder.filter((r) => typeof r === 'string') : [];
+    const carried = Array.isArray(parsed.carriedOrder) ? parsed.carriedOrder.filter((r) => typeof r === 'string') : [];
+    if (!replaced.length || !carried.length) return null;
+    return { toMoveId: moveId, replacedOrder: replaced, carriedOrder: carried };
+  } catch {
+    return null;
+  }
+}
+
+function clearUndoRecord(storage: OrderStorage, userId: string, moveId: string): void {
+  try {
+    storage.removeItem(undoReplaceKey(userId, moveId));
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * The undo for a replacement on this move, if one is still possible. It is only
+ * offered while the saved order is still the one the carry wrote, so undoing
+ * never throws away a later edit.
+ */
+export function readReplaceUndo(storage: OrderStorage, userId: string, moveId: string): ReplaceUndo | null {
+  const record = readUndoRecord(storage, userId, moveId);
+  if (!record) return null;
+  const current = parseOrder(storage.getItem(scopedOrderKey(userId, moveId)));
+  return sameOrder(current, record.carriedOrder) ? record : null;
+}
+
+export type UndoReplaceResult =
+  | { status: 'restored'; order: string[] }
+  | { status: 'changed-since'; current: string[] | null }
+  | { status: 'nothing-to-undo' };
+
+/** Put back the order that a carry-over replaced, unless the order changed after the carry. */
+export function undoDateChangeReplace(storage: OrderStorage, userId: string, moveId: string): UndoReplaceResult {
+  const record = readUndoRecord(storage, userId, moveId);
+  if (!record) return { status: 'nothing-to-undo' };
+  const current = parseOrder(storage.getItem(scopedOrderKey(userId, moveId)));
+  if (!sameOrder(current, record.carriedOrder)) {
+    clearUndoRecord(storage, userId, moveId);
+    return { status: 'changed-since', current };
+  }
+  storage.setItem(scopedOrderKey(userId, moveId), JSON.stringify(record.replacedOrder));
+  clearUndoRecord(storage, userId, moveId);
+  return { status: 'restored', order: record.replacedOrder };
+}
+
+/** Drop the undo, for example once the user reorders by hand. */
+export function dismissReplaceUndo(storage: OrderStorage, userId: string, moveId: string): void {
+  clearUndoRecord(storage, userId, moveId);
+}
+
 /**
  * User chose to carry the previous move's unload order into the current move date.
- * Re-read the target first. If another tab saved a different order there after
+ * Re-read the source first: if the previous move's order was edited after the
+ * offer appeared, carry the latest version only after the user sees it. If it
+ * was removed, do not carry anything.
+ * Then re-read the target. If another tab saved a different order there after
  * the offer appeared, do not overwrite it; return the offer again with the
  * replacement warning so the user can decide.
+ * When the carry replaces a different saved order, remember that order so the
+ * user can undo the replacement.
  */
 export function acceptDateChangeCarry(
   storage: OrderStorage,
   userId: string,
   offer: DateChangeCarryOffer
 ): AcceptDateChangeResult {
+  const currentSource = parseOrder(storage.getItem(scopedOrderKey(userId, offer.fromMoveId)));
   const currentTarget = parseOrder(storage.getItem(scopedOrderKey(userId, offer.toMoveId)));
+  if (!currentSource) {
+    return {
+      status: 'source-missing',
+      offer: { ...offer, targetHasOrder: Boolean(currentTarget), targetOrderAtOffer: currentTarget },
+    };
+  }
+  if (!sameOrder(currentSource, offer.order)) {
+    return {
+      status: 'source-changed',
+      offer: {
+        ...offer,
+        order: currentSource,
+        targetHasOrder: Boolean(currentTarget),
+        targetOrderAtOffer: currentTarget,
+      },
+    };
+  }
   const snapshot = offer.targetOrderAtOffer ?? null;
   const targetChanged = !sameOrder(currentTarget, snapshot);
   const wouldReplaceDifferentOrder = Boolean(currentTarget) && !sameOrder(currentTarget, offer.order);
@@ -496,10 +591,21 @@ export function acceptDateChangeCarry(
       },
     };
   }
-  storage.setItem(scopedOrderKey(userId, offer.toMoveId), JSON.stringify(offer.order));
+  storage.setItem(scopedOrderKey(userId, offer.toMoveId), JSON.stringify(currentSource));
   storage.removeItem(declinedCarryKey(userId, offer.fromMoveId, offer.toMoveId));
+  let undo: ReplaceUndo | null = null;
+  if (currentTarget && !sameOrder(currentTarget, currentSource)) {
+    undo = { toMoveId: offer.toMoveId, replacedOrder: currentTarget, carriedOrder: currentSource };
+    try {
+      storage.setItem(undoReplaceKey(userId, offer.toMoveId), JSON.stringify(undo));
+    } catch {
+      /* undo is best effort */
+    }
+  } else {
+    clearUndoRecord(storage, userId, offer.toMoveId);
+  }
   rememberScope(storage, userId, offer.toMoveId);
-  return { status: 'carried' };
+  return { status: 'carried', undo, order: currentSource };
 }
 
 /** User chose to keep the current move date's order. Nothing already saved is changed. */

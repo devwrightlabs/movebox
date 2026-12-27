@@ -16,6 +16,10 @@ import {
   sweepMissingBoxes,
   topLayerPlan,
   writeRoomOrder,
+  readReplaceUndo,
+  undoDateChangeReplace,
+  dismissReplaceUndo,
+  type ReplaceUndo,
 } from '../lib/moveDayPlan';
 
 export function MoveDayPlanner({
@@ -41,6 +45,10 @@ export function MoveDayPlanner({
   const [dateOffer, setDateOffer] = useState<DateChangeCarryOffer | null>(null);
   const [carryNote, setCarryNote] = useState('');
   const [targetChanged, setTargetChanged] = useState(false);
+  const [sourceChanged, setSourceChanged] = useState(false);
+  const [sourceMissing, setSourceMissing] = useState(false);
+  const [undo, setUndo] = useState<ReplaceUndo | null>(null);
+  const [undoNote, setUndoNote] = useState('');
 
   useEffect(() => {
     let saved: string[] | null = null;
@@ -58,6 +66,14 @@ export function MoveDayPlanner({
     setDateOffer(offer);
     setCarryNote('');
     setTargetChanged(false);
+    setSourceChanged(false);
+    setSourceMissing(false);
+    setUndoNote('');
+    try {
+      setUndo(readReplaceUndo(localStorage, userId, moveScopeId({ id: userId, moveDate })));
+    } catch {
+      setUndo(null);
+    }
     setRoomOrder(normalizeRoomOrder(saved, boxes));
   }, [boxes, userId, moveDate]);
 
@@ -85,9 +101,27 @@ export function MoveDayPlanner({
     try {
       if (carry) {
         const result = acceptDateChangeCarry(localStorage, userId, dateOffer);
+        if (result.status === 'source-missing') {
+          setDateOffer(result.offer);
+          setSourceMissing(true);
+          setSourceChanged(false);
+          setTargetChanged(false);
+          setCarryNote('');
+          return;
+        }
+        if (result.status === 'source-changed') {
+          setDateOffer(result.offer);
+          setSourceChanged(true);
+          setSourceMissing(false);
+          setTargetChanged(false);
+          setCarryNote('');
+          return;
+        }
         if (result.status === 'target-changed') {
           setDateOffer(result.offer);
           setTargetChanged(true);
+          setSourceChanged(false);
+          setSourceMissing(false);
           setCarryNote('');
           if (result.offer.targetOrderAtOffer) {
             setRoomOrder(normalizeRoomOrder(result.offer.targetOrderAtOffer, boxes));
@@ -95,11 +129,18 @@ export function MoveDayPlanner({
           return;
         }
         setTargetChanged(false);
-        setRoomOrder(normalizeRoomOrder(dateOffer.order, boxes));
+        setSourceChanged(false);
+        setSourceMissing(false);
+        setUndoNote('');
+        setUndo(result.undo);
+        setRoomOrder(normalizeRoomOrder(result.order, boxes));
+        const from = dateOffer.fromDate
+          ? 'Your unload order from ' + dateOffer.fromDate
+          : 'Your unload order saved before a move date was set';
         setCarryNote(
-          dateOffer.fromDate
-            ? 'Your unload order from ' + dateOffer.fromDate + ' was carried over.'
-            : 'Your unload order saved before a move date was set was carried over.'
+          result.undo
+            ? from + ' was carried over and replaced the order saved for this move date.'
+            : from + ' was carried over.'
         );
       } else {
         declineDateChangeCarry(localStorage, userId, dateOffer);
@@ -111,13 +152,45 @@ export function MoveDayPlanner({
       }
       setDateOffer(null);
       setTargetChanged(false);
+      setSourceChanged(false);
+      setSourceMissing(false);
     } catch {
       onNotify('Could not save that choice on this device.', 'error');
     }
   }
 
+  function undoReplacement() {
+    if (!undo) return;
+    try {
+      const result = undoDateChangeReplace(localStorage, userId, moveScopeId({ id: userId, moveDate }));
+      setUndo(null);
+      if (result.status === 'restored') {
+        setRoomOrder(normalizeRoomOrder(result.order, boxes));
+        setCarryNote('');
+        setUndoNote('Restored the unload order this move date had before the carry-over.');
+      } else if (result.status === 'changed-since') {
+        if (result.current) setRoomOrder(normalizeRoomOrder(result.current, boxes));
+        setCarryNote('');
+        setUndoNote('The unload order changed after the carry-over, so it was not undone. The order saved now is shown.');
+      } else {
+        setUndoNote('There is nothing left to undo.');
+      }
+    } catch {
+      onNotify('Could not undo that replacement on this device.', 'error');
+    }
+  }
+
   function saveOrder(next: string[]) {
     setRoomOrder(next);
+    if (undo) {
+      try {
+        dismissReplaceUndo(localStorage, userId, moveScopeId({ id: userId, moveDate }));
+      } catch {
+        /* ignore */
+      }
+      setUndo(null);
+      setUndoNote('');
+    }
     if (dateOffer) {
       // Reordering by hand is a choice to use this date's own order.
       try {
@@ -177,6 +250,18 @@ export function MoveDayPlanner({
                   {targetChanged
                     ? ' The order saved for this move date changed since this offer appeared.'
                     : ''}
+                  {sourceChanged
+                    ? ' The order saved for ' +
+                      (dateOffer.fromDate ? dateOffer.fromDate : 'before a move date was set') +
+                      ' changed since this offer appeared. It is now: ' +
+                      dateOffer.order.join(', ') +
+                      '. Nothing was carried yet.'
+                    : ''}
+                  {sourceMissing
+                    ? ' The order saved for ' +
+                      (dateOffer.fromDate ? dateOffer.fromDate : 'before a move date was set') +
+                      ' is no longer on this device, so there is nothing to carry over.'
+                    : ''}
                 </span>
                 <span className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
                   <button
@@ -184,8 +269,13 @@ export function MoveDayPlanner({
                     className="btn btn-primary btn-sm"
                     style={{ minHeight: 44 }}
                     onClick={() => answerDateOffer(true)}
+                    disabled={sourceMissing}
                   >
-                    {dateOffer.targetHasOrder ? 'Replace with previous order' : 'Carry over previous order'}
+                    {sourceChanged
+                      ? 'Carry over the updated order'
+                      : dateOffer.targetHasOrder
+                        ? 'Replace with previous order'
+                        : 'Carry over previous order'}
                   </button>
                   <button
                     type="button"
@@ -197,6 +287,28 @@ export function MoveDayPlanner({
                   </button>
                 </span>
               </div>
+            )}
+            {undo && !dateOffer && (
+              <div className="alert alert-info stack" role="status" data-testid="replace-undo">
+                <span>
+                  The order this move date had before the carry-over was {undo.replacedOrder.join(', ')}.
+                </span>
+                <span className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    style={{ minHeight: 44, minWidth: 44 }}
+                    onClick={undoReplacement}
+                  >
+                    Undo replacement
+                  </button>
+                </span>
+              </div>
+            )}
+            {undoNote && (
+              <p className="muted small" role="status" data-testid="replace-undo-note">
+                {undoNote}
+              </p>
             )}
             {carryNote && (
               <p className="muted small" role="status" data-testid="date-change-carry-note">

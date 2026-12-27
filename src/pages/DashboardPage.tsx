@@ -1,4 +1,5 @@
 import { MoveDayPlanner } from '../components/MoveDayPlanner';
+import { UnpackChecklist } from '../components/UnpackChecklist';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiError,
@@ -471,6 +472,15 @@ export function DashboardPage({ user, offline, onNotify, onNavigate, onRefreshUs
           </div>
         </section>
       )}
+
+      <UnpackChecklist
+        boxes={boxes}
+        loading={loading}
+        error={error}
+        offline={offline || usingCache}
+        onRetry={() => void loadBoxes()}
+        onSetStatus={(boxId, status) => handleStatusChange(boxId, status)}
+      />
 
       {/* 4-State Box Manifest */}
       <section className="stack" aria-labelledby="manifest-heading">
