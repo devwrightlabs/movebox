@@ -40,6 +40,7 @@ export function MoveDayPlanner({
   const [markError, setMarkError] = useState('');
   const [dateOffer, setDateOffer] = useState<DateChangeCarryOffer | null>(null);
   const [carryNote, setCarryNote] = useState('');
+  const [targetChanged, setTargetChanged] = useState(false);
 
   useEffect(() => {
     let saved: string[] | null = null;
@@ -56,6 +57,7 @@ export function MoveDayPlanner({
     setCarried(didCarry);
     setDateOffer(offer);
     setCarryNote('');
+    setTargetChanged(false);
     setRoomOrder(normalizeRoomOrder(saved, boxes));
   }, [boxes, userId, moveDate]);
 
@@ -82,9 +84,23 @@ export function MoveDayPlanner({
     if (!dateOffer) return;
     try {
       if (carry) {
-        acceptDateChangeCarry(localStorage, userId, dateOffer);
+        const result = acceptDateChangeCarry(localStorage, userId, dateOffer);
+        if (result.status === 'target-changed') {
+          setDateOffer(result.offer);
+          setTargetChanged(true);
+          setCarryNote('');
+          if (result.offer.targetOrderAtOffer) {
+            setRoomOrder(normalizeRoomOrder(result.offer.targetOrderAtOffer, boxes));
+          }
+          return;
+        }
+        setTargetChanged(false);
         setRoomOrder(normalizeRoomOrder(dateOffer.order, boxes));
-        setCarryNote('Your unload order from the previous move date was carried over.');
+        setCarryNote(
+          dateOffer.fromDate
+            ? 'Your unload order from ' + dateOffer.fromDate + ' was carried over.'
+            : 'Your unload order saved before a move date was set was carried over.'
+        );
       } else {
         declineDateChangeCarry(localStorage, userId, dateOffer);
         setCarryNote(
@@ -94,6 +110,7 @@ export function MoveDayPlanner({
         );
       }
       setDateOffer(null);
+      setTargetChanged(false);
     } catch {
       onNotify('Could not save that choice on this device.', 'error');
     }
@@ -151,10 +168,14 @@ export function MoveDayPlanner({
               <div className="alert alert-info stack" role="status" data-testid="date-change-carry-offer">
                 <span>
                   {dateOffer.fromDate
-                    ? 'Your move date changed. Carry over the unload order you saved for ' + dateOffer.fromDate + '?'
-                    : 'Your move date changed. Carry over the unload order you saved before a date was set?'}
+                    ? 'Your move date changed. Carry over the unload order you saved for ' + dateOffer.fromDate
+                    : 'Your move date changed. Carry over the unload order you saved before a date was set'}
+                  {dateOffer.toDate ? ' onto ' + dateOffer.toDate + '?' : ' onto the move with no date set?'}
                   {dateOffer.targetHasOrder
                     ? ' This move date already has its own saved order. Carrying over replaces it.'
+                    : ''}
+                  {targetChanged
+                    ? ' The order saved for this move date changed since this offer appeared.'
                     : ''}
                 </span>
                 <span className="row" style={{ gap: 8, flexWrap: 'wrap' }}>

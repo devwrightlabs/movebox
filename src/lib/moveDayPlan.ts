@@ -394,6 +394,10 @@ export interface DateChangeCarryOffer {
   order: string[];
   /** True when the new move date already has its own saved order, which carrying would replace. */
   targetHasOrder: boolean;
+  /** Target date's saved order when this offer was shown, so a later change can be detected. */
+  targetOrderAtOffer: string[] | null;
+  /** Move date this offer would write into, or null if the date was cleared. */
+  toDate: string | null;
 }
 
 function dateFromScope(userId: string, scope: string): string | null {
@@ -453,19 +457,49 @@ function withDateChangeOffer(
       fromDate: dateFromScope(userId, last),
       order: previous,
       targetHasOrder: Boolean(currentSaved),
+      targetOrderAtOffer: currentSaved,
+      toDate: dateFromScope(userId, moveId),
     },
   };
 }
 
-/** User chose to carry the previous move's unload order into the current move date. */
+export type AcceptDateChangeResult =
+  | { status: 'carried' }
+  | { status: 'target-changed'; offer: DateChangeCarryOffer };
+
+function sameOrder(a: string[] | null, b: string[] | null): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/**
+ * User chose to carry the previous move's unload order into the current move date.
+ * Re-read the target first. If another tab saved a different order there after
+ * the offer appeared, do not overwrite it; return the offer again with the
+ * replacement warning so the user can decide.
+ */
 export function acceptDateChangeCarry(
   storage: OrderStorage,
   userId: string,
   offer: DateChangeCarryOffer
-): void {
+): AcceptDateChangeResult {
+  const currentTarget = parseOrder(storage.getItem(scopedOrderKey(userId, offer.toMoveId)));
+  const snapshot = offer.targetOrderAtOffer ?? null;
+  const targetChanged = !sameOrder(currentTarget, snapshot);
+  const wouldReplaceDifferentOrder = Boolean(currentTarget) && !sameOrder(currentTarget, offer.order);
+  if (targetChanged && wouldReplaceDifferentOrder) {
+    return {
+      status: 'target-changed',
+      offer: {
+        ...offer,
+        targetHasOrder: true,
+        targetOrderAtOffer: currentTarget,
+      },
+    };
+  }
   storage.setItem(scopedOrderKey(userId, offer.toMoveId), JSON.stringify(offer.order));
   storage.removeItem(declinedCarryKey(userId, offer.fromMoveId, offer.toMoveId));
   rememberScope(storage, userId, offer.toMoveId);
+  return { status: 'carried' };
 }
 
 /** User chose to keep the current move date's order. Nothing already saved is changed. */
