@@ -312,3 +312,111 @@ export function readRoomOrder(storage: OrderStorage, userId: string, moveId: str
 export function writeRoomOrder(storage: OrderStorage, userId: string, moveId: string, order: string[]): void {
   storage.setItem(scopedOrderKey(userId, moveId), JSON.stringify(order));
 }
+
+/**
+ * Which dated move inherited this user's undated saved order. Set once, the
+ * first time a move date is set, so a later move on a different date starts
+ * fresh instead of inheriting the old order again.
+ */
+function carriedToKey(userId: string): string {
+  return LEGACY_ORDER_KEY + ':' + cleanPart(userId) + ':undated-carried-to';
+}
+
+export interface MoveOrderRead {
+  order: string[] | null;
+  /** True when the undated order was carried into this dated move on this read. */
+  carriedFromUndated: boolean;
+}
+
+/**
+ * Read this user's order for this move. When a move date is first set, the move
+ * id changes from the user id to "user@date", so an order saved before the date
+ * existed would otherwise disappear. If the dated move has no saved order yet,
+ * carry this same user's undated order over once. Keys always include the user
+ * id, so another user on this device never inherits it.
+ */
+export function readMoveRoomOrder(
+  storage: OrderStorage,
+  userId: string,
+  moveDate: string | null
+): MoveOrderRead {
+  const moveId = moveScopeId({ id: userId, moveDate });
+  const direct = readRoomOrder(storage, userId, moveId);
+  if (moveId === userId) return { order: direct, carriedFromUndated: false };
+  if (direct) {
+    // Keep saying the order was carried for this dated move on later visits too.
+    return { order: direct, carriedFromUndated: storage.getItem(carriedToKey(userId)) === moveId };
+  }
+
+  const undatedKey = scopedOrderKey(userId, userId);
+  const undated = parseOrder(storage.getItem(undatedKey));
+  if (!undated) return { order: null, carriedFromUndated: false };
+  const carriedTo = storage.getItem(carriedToKey(userId));
+  if (carriedTo && carriedTo !== moveId) return { order: null, carriedFromUndated: false };
+  try {
+    storage.setItem(scopedOrderKey(userId, moveId), JSON.stringify(undated));
+    storage.setItem(carriedToKey(userId), moveId);
+  } catch {
+    /* still show the carried order even if it could not be saved */
+  }
+  return { order: undated, carriedFromUndated: true };
+}
+
+export interface NextBoxToLoad {
+  boxId: string | null;
+  boxCode: string;
+  room: string;
+  loadOrder: number;
+  reason: string;
+  fragile: boolean;
+  heavy: boolean;
+}
+
+export interface LoadingProgress {
+  next: NextBoxToLoad | null;
+  loadedCount: number;
+  totalCount: number;
+  remaining: number;
+  summary: string;
+}
+
+/**
+ * Standout feature: "Next box onto the truck".
+ * On moving day the crew loses its place in the load list. This finds the first
+ * box in the planned load order that is still packed, using the real box status,
+ * and counts how many boxes are already on the truck or beyond.
+ */
+export function nextBoxToLoad(
+  boxes: (MoveBoxLike & { id?: string })[],
+  steps: LoadStep[]
+): LoadingProgress {
+  const byCode = new Map(boxes.map((b) => [b.boxCode, b]));
+  const totalCount = steps.length;
+  let loadedCount = 0;
+  let next: NextBoxToLoad | null = null;
+  for (const step of steps) {
+    const box = byCode.get(step.boxCode);
+    const status = box ? box.status : 'packed';
+    if (status === 'packed') {
+      if (!next) {
+        next = {
+          boxId: box && box.id ? box.id : null,
+          boxCode: step.boxCode,
+          room: step.room,
+          loadOrder: step.loadOrder,
+          reason: step.reason,
+          fragile: step.fragile,
+          heavy: step.heavy,
+        };
+      }
+    } else {
+      loadedCount += 1;
+    }
+  }
+  const remaining = totalCount - loadedCount;
+  let summary: string;
+  if (totalCount === 0) summary = 'No boxes to load yet.';
+  else if (!next) summary = 'Every box is on the truck or already unloaded. Next: sweep for missing boxes.';
+  else summary = 'Next onto the truck: ' + next.boxCode + ' (' + next.room + '), step ' + next.loadOrder + ' of ' + totalCount + '.';
+  return { next, loadedCount, totalCount, remaining, summary };
+}

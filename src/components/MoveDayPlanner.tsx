@@ -7,8 +7,9 @@ import {
   formatMissingSweepText,
   moveRoom,
   moveScopeId,
+  nextBoxToLoad,
   normalizeRoomOrder,
-  readRoomOrder,
+  readMoveRoomOrder,
   sweepMissingBoxes,
   topLayerPlan,
   writeRoomOrder,
@@ -19,22 +20,33 @@ export function MoveDayPlanner({
   userId,
   moveDate,
   onNotify,
+  onMarkLoaded,
+  offline = false,
 }: {
   boxes: BoxRecord[];
   userId: string;
   moveDate: string | null;
   onNotify: (text: string, tone?: 'success' | 'error' | 'info') => void;
+  onMarkLoaded?: (boxId: string) => Promise<void> | void;
+  offline?: boolean;
 }) {
   const [roomOrder, setRoomOrder] = useState<string[]>([]);
   const [copied, setCopied] = useState('');
+  const [carried, setCarried] = useState(false);
+  const [marking, setMarking] = useState(false);
+  const [markError, setMarkError] = useState('');
 
   useEffect(() => {
     let saved: string[] | null = null;
+    let didCarry = false;
     try {
-      saved = readRoomOrder(localStorage, userId, moveScopeId({ id: userId, moveDate }));
+      const result = readMoveRoomOrder(localStorage, userId, moveDate);
+      saved = result.order;
+      didCarry = result.carriedFromUndated;
     } catch {
       saved = null;
     }
+    setCarried(didCarry);
     setRoomOrder(normalizeRoomOrder(saved, boxes));
   }, [boxes, userId, moveDate]);
 
@@ -42,6 +54,20 @@ export function MoveDayPlanner({
   const sweep = useMemo(() => sweepMissingBoxes(boxes), [boxes]);
   const crushRisks = useMemo(() => findCrushRisks(steps), [steps]);
   const topLayer = useMemo(() => topLayerPlan(steps), [steps]);
+  const loading = useMemo(() => nextBoxToLoad(boxes, steps), [boxes, steps]);
+
+  async function markNextLoaded() {
+    if (!loading.next || !loading.next.boxId || !onMarkLoaded) return;
+    setMarking(true);
+    setMarkError('');
+    try {
+      await onMarkLoaded(loading.next.boxId);
+    } catch (err) {
+      setMarkError(err instanceof Error ? err.message : 'Could not mark that box loaded. Try again.');
+    } finally {
+      setMarking(false);
+    }
+  }
 
   function saveOrder(next: string[]) {
     setRoomOrder(next);
@@ -82,6 +108,11 @@ export function MoveDayPlanner({
           <div>
             <h3>Unload rooms first → last</h3>
             <p className="muted small">Rooms with a Night 1 box start at the top. Reorder for your new home.</p>
+            {carried && (
+              <p className="muted small" role="status" data-testid="order-carried">
+                Your saved unload order was kept when you set your move date.
+              </p>
+            )}
             <ol className="stack" style={{ listStyle: 'none', padding: 0 }}>
               {roomOrder.map((room, index) => (
                 <li key={room} className="row-between" style={{ gap: 8 }}>
@@ -115,6 +146,49 @@ export function MoveDayPlanner({
             </ol>
           </div>
 
+          <div data-testid="next-box-to-load">
+            <h3>Next box onto the truck</h3>
+            <p className="muted small">
+              Crews lose their place in the load list halfway through. This shows the next planned box that is still
+              packed, based on each box&apos;s status.
+            </p>
+            <div className={loading.next ? 'alert alert-info' : 'alert alert-info'} role="status">
+              <span>{loading.summary}</span>
+            </div>
+            {loading.totalCount > 0 && (
+              <p className="muted small">
+                {loading.loadedCount} of {loading.totalCount} boxes loaded · {loading.remaining} still to load
+              </p>
+            )}
+            {loading.next && (
+              <>
+                <p className="muted small">{loading.next.reason}</p>
+                {onMarkLoaded && loading.next.boxId && !offline ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ minHeight: 44 }}
+                    disabled={marking}
+                    onClick={() => void markNextLoaded()}
+                  >
+                    {marking ? 'Marking loaded…' : 'Mark ' + loading.next.boxCode + ' loaded'}
+                  </button>
+                ) : (
+                  <p className="muted small" role="status">
+                    {offline
+                      ? 'You are offline. Mark boxes loaded from the manifest once you reconnect.'
+                      : 'Mark this box loaded in your manifest when it goes on the truck.'}
+                  </p>
+                )}
+                {markError && (
+                  <p className="alert alert-warn" role="alert">
+                    {markError}
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+
           <div>
             <h3>Load the truck in this order</h3>
             <p className="muted small">First on the list goes deepest. Last loaded is first off.</p>
@@ -136,16 +210,20 @@ export function MoveDayPlanner({
           </div>
 
           <div data-testid="crush-risk-check">
-            <h3>Top layer &amp; crush-risk check</h3>
+            <h3>Top layer &amp; crush-risk check (planned order only)</h3>
             <p className="muted small">
               Fragile boxes break when something heavy rides on them. This plan loads them last so they stay on top,
-              then checks the order for any fragile box that would still end up under a heavy one.
+              then checks the planned order for any fragile box that would still end up under a heavy one.
+            </p>
+            <p className="muted small" data-testid="crush-planned-only">
+              Planned order only: this checks the plan above, not how the truck was actually loaded. If the crew loads
+              differently, check the fragile boxes on the truck yourself.
             </p>
             <div className="alert alert-info" role="status">
               <span>{topLayer.summary}</span>
             </div>
             {crushRisks.length === 0 ? (
-              <p className="muted small" role="status">No crush risk in this load order.</p>
+              <p className="muted small" role="status">No crush risk in this planned load order.</p>
             ) : (
               <ul className="stack">
                 {crushRisks.map((risk) => (
