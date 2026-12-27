@@ -209,6 +209,8 @@ export function DashboardPage({ user, offline, onNotify, onNavigate, onRefreshUs
       onNotify(`${res.box.boxCode} marked ${BOX_STATUS_LABELS[status]}.`, 'success');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Status update failed', 'error');
+      // Let the caller (the planner's Mark loaded button) show the failure on its own card.
+      throw err instanceof Error ? err : new Error('Status update failed');
     }
   };
 
@@ -550,7 +552,7 @@ export function DashboardPage({ user, offline, onNotify, onNavigate, onRefreshUs
                       <select
                         aria-label={`Move status for ${box.boxCode}`}
                         value={box.status}
-                        onChange={(e) => handleStatusChange(box.id, e.target.value as BoxStatus)}
+                        onChange={(e) => void handleStatusChange(box.id, e.target.value as BoxStatus).catch(() => undefined)}
                       >
                         {Object.entries(BOX_STATUS_LABELS).map(([k, v]) => (
                           <option key={k} value={k}>{v}</option>

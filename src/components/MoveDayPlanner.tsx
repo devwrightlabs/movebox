@@ -9,6 +9,9 @@ import {
   moveScopeId,
   nextBoxToLoad,
   normalizeRoomOrder,
+  type DateChangeCarryOffer,
+  acceptDateChangeCarry,
+  declineDateChangeCarry,
   readMoveRoomOrder,
   sweepMissingBoxes,
   topLayerPlan,
@@ -35,18 +38,24 @@ export function MoveDayPlanner({
   const [carried, setCarried] = useState(false);
   const [marking, setMarking] = useState(false);
   const [markError, setMarkError] = useState('');
+  const [dateOffer, setDateOffer] = useState<DateChangeCarryOffer | null>(null);
+  const [carryNote, setCarryNote] = useState('');
 
   useEffect(() => {
     let saved: string[] | null = null;
     let didCarry = false;
+    let offer: DateChangeCarryOffer | null = null;
     try {
       const result = readMoveRoomOrder(localStorage, userId, moveDate);
       saved = result.order;
       didCarry = result.carriedFromUndated;
+      offer = result.dateChangeOffer;
     } catch {
       saved = null;
     }
     setCarried(didCarry);
+    setDateOffer(offer);
+    setCarryNote('');
     setRoomOrder(normalizeRoomOrder(saved, boxes));
   }, [boxes, userId, moveDate]);
 
@@ -69,8 +78,38 @@ export function MoveDayPlanner({
     }
   }
 
+  function answerDateOffer(carry: boolean) {
+    if (!dateOffer) return;
+    try {
+      if (carry) {
+        acceptDateChangeCarry(localStorage, userId, dateOffer);
+        setRoomOrder(normalizeRoomOrder(dateOffer.order, boxes));
+        setCarryNote('Your unload order from the previous move date was carried over.');
+      } else {
+        declineDateChangeCarry(localStorage, userId, dateOffer);
+        setCarryNote(
+          dateOffer.targetHasOrder
+            ? 'Kept the unload order already saved for this move date.'
+            : 'Kept this move date\'s current unload order.'
+        );
+      }
+      setDateOffer(null);
+    } catch {
+      onNotify('Could not save that choice on this device.', 'error');
+    }
+  }
+
   function saveOrder(next: string[]) {
     setRoomOrder(next);
+    if (dateOffer) {
+      // Reordering by hand is a choice to use this date's own order.
+      try {
+        declineDateChangeCarry(localStorage, userId, dateOffer);
+      } catch {
+        /* ignore */
+      }
+      setDateOffer(null);
+    }
     try {
       writeRoomOrder(localStorage, userId, moveScopeId({ id: userId, moveDate }), next);
     } catch {
@@ -108,6 +147,41 @@ export function MoveDayPlanner({
           <div>
             <h3>Unload rooms first → last</h3>
             <p className="muted small">Rooms with a Night 1 box start at the top. Reorder for your new home.</p>
+            {dateOffer && (
+              <div className="alert alert-info stack" role="status" data-testid="date-change-carry-offer">
+                <span>
+                  {dateOffer.fromDate
+                    ? 'Your move date changed. Carry over the unload order you saved for ' + dateOffer.fromDate + '?'
+                    : 'Your move date changed. Carry over the unload order you saved before a date was set?'}
+                  {dateOffer.targetHasOrder
+                    ? ' This move date already has its own saved order. Carrying over replaces it.'
+                    : ''}
+                </span>
+                <span className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    style={{ minHeight: 44 }}
+                    onClick={() => answerDateOffer(true)}
+                  >
+                    {dateOffer.targetHasOrder ? 'Replace with previous order' : 'Carry over previous order'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    style={{ minHeight: 44 }}
+                    onClick={() => answerDateOffer(false)}
+                  >
+                    {dateOffer.targetHasOrder ? 'Keep this date\'s order' : 'Keep current order'}
+                  </button>
+                </span>
+              </div>
+            )}
+            {carryNote && (
+              <p className="muted small" role="status" data-testid="date-change-carry-note">
+                {carryNote}
+              </p>
+            )}
             {carried && (
               <p className="muted small" role="status" data-testid="order-carried">
                 Your saved unload order was kept when you set your move date.
@@ -180,12 +254,12 @@ export function MoveDayPlanner({
                       : 'Mark this box loaded in your manifest when it goes on the truck.'}
                   </p>
                 )}
-                {markError && (
-                  <p className="alert alert-warn" role="alert">
-                    {markError}
-                  </p>
-                )}
               </>
+            )}
+            {markError && (
+              <p className="alert alert-warn" role="alert" data-testid="mark-loaded-error">
+                {markError}
+              </p>
             )}
           </div>
 

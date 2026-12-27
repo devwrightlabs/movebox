@@ -326,6 +326,8 @@ export interface MoveOrderRead {
   order: string[] | null;
   /** True when the undated order was carried into this dated move on this read. */
   carriedFromUndated: boolean;
+  /** Set when the move date changed and a previous order can be carried only if the user chooses. */
+  dateChangeOffer: DateChangeCarryOffer | null;
 }
 
 /**
@@ -342,24 +344,142 @@ export function readMoveRoomOrder(
 ): MoveOrderRead {
   const moveId = moveScopeId({ id: userId, moveDate });
   const direct = readRoomOrder(storage, userId, moveId);
-  if (moveId === userId) return { order: direct, carriedFromUndated: false };
+  if (moveId === userId) return withDateChangeOffer(storage, userId, moveId, { order: direct, carriedFromUndated: false });
   if (direct) {
     // Keep saying the order was carried for this dated move on later visits too.
-    return { order: direct, carriedFromUndated: storage.getItem(carriedToKey(userId)) === moveId };
+    return withDateChangeOffer(storage, userId, moveId, { order: direct, carriedFromUndated: storage.getItem(carriedToKey(userId)) === moveId });
   }
 
   const undatedKey = scopedOrderKey(userId, userId);
   const undated = parseOrder(storage.getItem(undatedKey));
-  if (!undated) return { order: null, carriedFromUndated: false };
+  if (!undated) return withDateChangeOffer(storage, userId, moveId, { order: null, carriedFromUndated: false });
   const carriedTo = storage.getItem(carriedToKey(userId));
-  if (carriedTo && carriedTo !== moveId) return { order: null, carriedFromUndated: false };
+  if (carriedTo && carriedTo !== moveId) return withDateChangeOffer(storage, userId, moveId, { order: null, carriedFromUndated: false });
   try {
     storage.setItem(scopedOrderKey(userId, moveId), JSON.stringify(undated));
     storage.setItem(carriedToKey(userId), moveId);
   } catch {
     /* still show the carried order even if it could not be saved */
   }
-  return { order: undated, carriedFromUndated: true };
+  return withDateChangeOffer(storage, userId, moveId, { order: undated, carriedFromUndated: true });
+}
+
+
+/**
+ * The move scope (user id, or "user@date") this user last viewed the planner on.
+ * Used to notice when the move date changes, including a change to another date
+ * or clearing the date, so the previous unload order can be offered.
+ */
+function lastScopeKey(userId: string): string {
+  return LEGACY_ORDER_KEY + ':' + cleanPart(userId) + ':last-scope';
+}
+
+function declinedCarryKey(userId: string, fromMoveId: string, toMoveId: string): string {
+  return (
+    LEGACY_ORDER_KEY +
+    ':' +
+    cleanPart(userId) +
+    ':declined-carry:' +
+    cleanPart(fromMoveId) +
+    '>' +
+    cleanPart(toMoveId)
+  );
+}
+
+export interface DateChangeCarryOffer {
+  fromMoveId: string;
+  toMoveId: string;
+  /** Move date the previous order was saved for, or null if it was saved before a date was set. */
+  fromDate: string | null;
+  order: string[];
+  /** True when the new move date already has its own saved order, which carrying would replace. */
+  targetHasOrder: boolean;
+}
+
+function dateFromScope(userId: string, scope: string): string | null {
+  const prefix = userId + '@';
+  return scope.startsWith(prefix) ? scope.slice(prefix.length) : null;
+}
+
+function rememberScope(storage: OrderStorage, userId: string, moveId: string): void {
+  try {
+    storage.setItem(lastScopeKey(userId), moveId);
+  } catch {
+    /* remembering the scope is best effort */
+  }
+}
+
+/**
+ * After the normal read, see whether this user changed the move date since the
+ * planner was last shown. If the previous move has a saved order that differs
+ * from what the new date shows, offer to carry it. Nothing is copied until the
+ * user chooses, and an order already saved for the new date is never replaced
+ * without that choice. Keys include the user id, so offers stay per user.
+ */
+function withDateChangeOffer(
+  storage: OrderStorage,
+  userId: string,
+  moveId: string,
+  read: { order: string[] | null; carriedFromUndated: boolean }
+): MoveOrderRead {
+  let last: string | null = null;
+  try {
+    last = storage.getItem(lastScopeKey(userId));
+  } catch {
+    last = null;
+  }
+  if (!last) {
+    rememberScope(storage, userId, moveId);
+    return { ...read, dateChangeOffer: null };
+  }
+  if (last === moveId) return { ...read, dateChangeOffer: null };
+
+  // The first time a date is set, the undated order is already carried automatically.
+  const autoCarried = read.carriedFromUndated && last === userId;
+  const previous = autoCarried ? null : parseOrder(storage.getItem(scopedOrderKey(userId, last)));
+  const declined = storage.getItem(declinedCarryKey(userId, last, moveId)) === '1';
+  const currentSaved = parseOrder(storage.getItem(scopedOrderKey(userId, moveId)));
+  const same = previous && read.order && JSON.stringify(previous) === JSON.stringify(read.order);
+  if (!previous || declined || same) {
+    rememberScope(storage, userId, moveId);
+    return { ...read, dateChangeOffer: null };
+  }
+  // Leave last-scope on the previous move until the user answers, so the offer survives a reload.
+  return {
+    ...read,
+    dateChangeOffer: {
+      fromMoveId: last,
+      toMoveId: moveId,
+      fromDate: dateFromScope(userId, last),
+      order: previous,
+      targetHasOrder: Boolean(currentSaved),
+    },
+  };
+}
+
+/** User chose to carry the previous move's unload order into the current move date. */
+export function acceptDateChangeCarry(
+  storage: OrderStorage,
+  userId: string,
+  offer: DateChangeCarryOffer
+): void {
+  storage.setItem(scopedOrderKey(userId, offer.toMoveId), JSON.stringify(offer.order));
+  storage.removeItem(declinedCarryKey(userId, offer.fromMoveId, offer.toMoveId));
+  rememberScope(storage, userId, offer.toMoveId);
+}
+
+/** User chose to keep the current move date's order. Nothing already saved is changed. */
+export function declineDateChangeCarry(
+  storage: OrderStorage,
+  userId: string,
+  offer: DateChangeCarryOffer
+): void {
+  try {
+    storage.setItem(declinedCarryKey(userId, offer.fromMoveId, offer.toMoveId), '1');
+  } catch {
+    /* ignore */
+  }
+  rememberScope(storage, userId, offer.toMoveId);
 }
 
 export interface NextBoxToLoad {
