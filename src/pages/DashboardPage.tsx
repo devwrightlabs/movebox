@@ -263,7 +263,14 @@ export function DashboardPage({ user, offline, onNotify, onNavigate, onRefreshUs
         </div>
       )}
 
-      <MoveDayPlanner boxes={boxes} userId={user.id} moveDate={user.moveDate} onNotify={onNotify} />
+      <MoveDayPlanner
+        boxes={boxes}
+        userId={user.id}
+        moveDate={user.moveDate}
+        onNotify={onNotify}
+        offline={offline || usingCache}
+        onMarkLoaded={(boxId) => handleStatusChange(boxId, 'loaded')}
+      />
 
       {/* Instant "Where Is My X?" Search */}
       <section className="card stack" aria-labelledby="search-heading">
