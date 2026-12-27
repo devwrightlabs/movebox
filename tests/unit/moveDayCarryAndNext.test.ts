@@ -48,7 +48,8 @@ test('carried order does not leak to another user, and a later move date starts 
   const later = readMoveRoomOrder(storage, 'user_a', '2027-06-01');
   assert.equal(later.order, null);
   assert.deepEqual(readMoveRoomOrder(storage, 'user_a', '2027-01-10').order, ['Bedroom', 'Kitchen']);
-  const datedKeys = Object.keys(storage.data).filter((k) => k.includes('user_b'));
+  // user_b's own last-scope marker is per user and holds no order; it is not a leak.
+  const datedKeys = Object.keys(storage.data).filter((k) => k.includes('user_b') && !k.endsWith(':last-scope'));
   assert.deepEqual(datedKeys, []);
 });
 

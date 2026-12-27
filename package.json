@@ -11,7 +11,7 @@
     "check": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.worker.json --noEmit",
     "start": "NODE_ENV=production node dist-server/server/index.js",
     "test:unit": "tsx --test tests/unit/*.test.ts",
-    "test:e2e": "tsx --test tests/e2e/*.test.ts"
+    "test:e2e": "npm run build:client && tsx --test tests/e2e/*.test.ts"
   },
   "dependencies": {
     "cookie-parser": "^1.4.7",
