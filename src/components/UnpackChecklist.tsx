@@ -1,6 +1,32 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { BoxRecord, BoxStatus } from '../../shared/types';
-import { buildUnpackChecklist } from '../lib/unpackChecklist';
+import {
+  UNPACK_UNDO_KEY,
+  bannerUndoDecision,
+  buildUnpackChecklist,
+  forgetUnpackUndo,
+  observeMarkedUnpacked,
+  parseUnpackUndoMemory,
+  rememberUnpackPrevious,
+  rowUndoStatus,
+  type UnpackUndoMemory,
+} from '../lib/unpackChecklist';
+
+function readUndoMemory(): UnpackUndoMemory {
+  try {
+    return parseUnpackUndoMemory(window.localStorage.getItem(UNPACK_UNDO_KEY));
+  } catch {
+    return {};
+  }
+}
+
+function writeUndoMemory(memory: UnpackUndoMemory) {
+  try {
+    window.localStorage.setItem(UNPACK_UNDO_KEY, JSON.stringify(memory));
+  } catch {
+    // Storage can be full or blocked; the in-memory copy still works for this visit.
+  }
+}
 
 /**
  * Interactive unpacking checklist by room.
@@ -30,6 +56,24 @@ export function UnpackChecklist({
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
   const [lastChange, setLastChange] = useState<{ id: string; boxCode: string; previous: BoxStatus } | null>(null);
   const [doneNote, setDoneNote] = useState('');
+  const [undoMemory, setUndoMemory] = useState<UnpackUndoMemory>(() =>
+    typeof window === 'undefined' ? {} : readUndoMemory()
+  );
+
+  function saveUndoMemory(next: UnpackUndoMemory) {
+    setUndoMemory(next);
+    writeUndoMemory(next);
+  }
+
+  // Once a box we marked unpacked shows up as unpacked, note its updatedAt so a
+  // later edit to that box can be detected before the banner Undo runs.
+  useEffect(() => {
+    setUndoMemory((cur) => {
+      const next = observeMarkedUnpacked(cur, boxes);
+      if (next !== cur) writeUndoMemory(next);
+      return next;
+    });
+  }, [boxes]);
 
   async function change(box: BoxRecord, status: BoxStatus, remember: boolean) {
     setBusyId(box.id);
@@ -40,8 +84,13 @@ export function UnpackChecklist({
     });
     try {
       await onSetStatus(box.id, status);
-      if (remember) setLastChange({ id: box.id, boxCode: box.boxCode, previous: box.status });
-      else setLastChange(null);
+      if (remember) {
+        setLastChange({ id: box.id, boxCode: box.boxCode, previous: box.status });
+        saveUndoMemory(rememberUnpackPrevious(undoMemory, box.id, box.status));
+      } else {
+        setLastChange(null);
+        saveUndoMemory(forgetUnpackUndo(undoMemory, box.id));
+      }
       setDoneNote(status === 'unpacked' ? box.boxCode + ' marked unpacked.' : box.boxCode + ' marked not unpacked.');
     } catch (err) {
       setRowErrors((cur) => ({
@@ -163,7 +212,17 @@ export function UnpackChecklist({
                   disabled={busyId === lastChange.id}
                   onClick={() => {
                     const box = boxes.find((b) => b.id === lastChange.id);
-                    if (box) void change(box, lastChange.previous, false);
+                    const decision = bannerUndoDecision(box, lastChange, undoMemory);
+                    if (decision.action === 'skip' || !box) {
+                      setLastChange(null);
+                      setDoneNote(
+                        decision.action === 'skip' && decision.reason === 'missing'
+                          ? lastChange.boxCode + ' is no longer in your boxes, so Undo was skipped.'
+                          : lastChange.boxCode + ' changed after it was marked unpacked, so Undo was skipped.'
+                      );
+                      return;
+                    }
+                    void change(box, decision.status, false);
                   }}
                 >
                   Undo {lastChange.boxCode}
@@ -257,7 +316,7 @@ export function UnpackChecklist({
                               style={{ minHeight: 44, minWidth: 44 }}
                               disabled={busyId === box.id}
                               aria-label={'Mark ' + box.boxCode + ' not unpacked'}
-                              onClick={() => void change(box, 'unloaded', false)}
+                              onClick={() => void change(box, rowUndoStatus(undoMemory, box.id), false)}
                             >
                               {busyId === box.id ? 'Saving…' : 'Undo'}
                             </button>

@@ -166,3 +166,118 @@ export function buildUnpackChecklist<T extends UnpackBoxLike>(boxes: T[]): Unpac
     summary,
   };
 }
+
+/**
+ * Undo memory for the unpacking checklist.
+ * When a box is marked unpacked, remember the status it had before, so Undo can
+ * put it back to packed, loaded, or unloaded instead of always choosing unloaded.
+ * Also remember the box's updatedAt right after it was marked unpacked, so the
+ * banner Undo can skip a box that changed afterwards. Kept on this device only.
+ */
+
+export interface UnpackUndoRecord {
+  previous: UnpackStatus;
+  /** updatedAt observed right after this checklist marked the box unpacked; null until observed. */
+  markedUpdatedAt: string | null;
+}
+
+export type UnpackUndoMemory = Record<string, UnpackUndoRecord>;
+
+export const UNPACK_UNDO_KEY = 'movebox-unpack-undo-memory';
+
+const UNPACK_STATUSES: readonly UnpackStatus[] = ['packed', 'loaded', 'unloaded', 'unpacked'];
+
+function isUnpackStatus(value: unknown): value is UnpackStatus {
+  return typeof value === 'string' && (UNPACK_STATUSES as readonly string[]).includes(value);
+}
+
+export function parseUnpackUndoMemory(raw: string | null): UnpackUndoMemory {
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: UnpackUndoMemory = {};
+    for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!value || typeof value !== 'object') continue;
+      const rec = value as { previous?: unknown; markedUpdatedAt?: unknown };
+      if (!isUnpackStatus(rec.previous) || rec.previous === 'unpacked') continue;
+      out[id] = {
+        previous: rec.previous,
+        markedUpdatedAt: typeof rec.markedUpdatedAt === 'string' ? rec.markedUpdatedAt : null,
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** Record the status a box had just before it was marked unpacked. */
+export function rememberUnpackPrevious(
+  memory: UnpackUndoMemory,
+  boxId: string,
+  previous: UnpackStatus
+): UnpackUndoMemory {
+  if (previous === 'unpacked') return memory;
+  return { ...memory, [boxId]: { previous, markedUpdatedAt: null } };
+}
+
+export function forgetUnpackUndo(memory: UnpackUndoMemory, boxId: string): UnpackUndoMemory {
+  if (!(boxId in memory)) return memory;
+  const next = { ...memory };
+  delete next[boxId];
+  return next;
+}
+
+/**
+ * Fill in updatedAt for boxes that were just marked unpacked and are now shown as
+ * unpacked. Returns the same object when nothing changed.
+ */
+export function observeMarkedUnpacked(
+  memory: UnpackUndoMemory,
+  boxes: ReadonlyArray<{ id: string; status: UnpackStatus; updatedAt: string }>
+): UnpackUndoMemory {
+  let changed = false;
+  const next = { ...memory };
+  for (const box of boxes) {
+    const rec = next[box.id];
+    if (rec && rec.markedUpdatedAt === null && box.status === 'unpacked') {
+      next[box.id] = { ...rec, markedUpdatedAt: box.updatedAt };
+      changed = true;
+    }
+  }
+  return changed ? next : memory;
+}
+
+/**
+ * Status an unpacked box's own Undo should restore. Falls back to unloaded when
+ * this device has no record of what the box was before (for example it was
+ * already unpacked when the checklist loaded).
+ */
+export function rowUndoStatus(memory: UnpackUndoMemory, boxId: string): UnpackStatus {
+  const rec = memory[boxId];
+  return rec ? rec.previous : 'unloaded';
+}
+
+export type BannerUndoDecision =
+  | { action: 'restore'; status: UnpackStatus }
+  | { action: 'skip'; reason: 'missing' | 'changed' };
+
+/**
+ * Decide whether the banner Undo may restore the box. Skip it when the box is
+ * gone, is no longer unpacked, or was edited after it was marked unpacked.
+ */
+export function bannerUndoDecision(
+  box: { id: string; status: UnpackStatus; updatedAt: string } | undefined,
+  lastChange: { id: string; previous: UnpackStatus },
+  memory: UnpackUndoMemory
+): BannerUndoDecision {
+  if (!box) return { action: 'skip', reason: 'missing' };
+  if (box.status !== 'unpacked') return { action: 'skip', reason: 'changed' };
+  const rec = memory[lastChange.id];
+  if (rec && rec.markedUpdatedAt !== null && rec.markedUpdatedAt !== box.updatedAt) {
+    return { action: 'skip', reason: 'changed' };
+  }
+  const previous = rec ? rec.previous : lastChange.previous;
+  return { action: 'restore', status: previous === 'unpacked' ? 'unloaded' : previous };
+}
